@@ -57,8 +57,12 @@ function begin(){
  $('#start').blur()
 }
 $('#start').onclick=begin
+let viaTab=false // đi bằng phím Tab thì Enter / Space thuộc về nút đang focus
+window.addEventListener('pointerdown',()=>{viaTab=false},true)
 window.onkeydown=e=>{
+ if(e.key==='Tab')viaTab=true
  if(dialog.open||e.altKey||e.ctrlKey)return
+ if(viaTab&&document.activeElement?.matches('button'))return
  if(e.code==='Space'&&state!=='play'){e.preventDefault();if(!e.repeat)begin();return}
  if(!players.some(p=>p.keys.includes(e.code))&&!['KeyQ','KeyE','Comma','Period'].includes(e.code))return
  e.preventDefault()
@@ -143,7 +147,9 @@ function hud(){
  }
 }
 function loop(now){
- update((now-previous)/1000,now);previous=now
+ if(!visible()){previous=now;requestAnimationFrame(loop);return}
+ // khung hình bị ngắt quãng (iframe ẩn, máy treo) không được trừ vào giờ chơi
+ update(Math.min((now-previous)/1000,.25),now);previous=now
  for(const p of players){
   const item=!p.held&&!paused&&state==='play'&&target(p)
   p.highlight.visible=!!item
@@ -166,23 +172,34 @@ function status(p){
  $(p.i?'#right':'#left').textContent=text
  p.out.textContent=text+(p.port&&online?'　'+(p.cal?p.q.map(x=>Math.round(x)+'°'):p.raw).join(' / '):'')+(p.note||'')
 }
+const visible=()=>!document.hidden&&!window.frameElement?.closest('[hidden]')
+// Game bị che thì đóng luồng COM để không chiếm hết kết nối của trình duyệt (chặn cả E-STOP)
+function streams(){
+ for(const p of players){
+  if(visible())listen(p)
+  else{p.stream?.close();p.stream=null}
+ }
+}
+window.addEventListener('studio:visibility',streams)
+function listen(p){
+ if(p.stream||!p.port||!visible())return
+ const stream=p.stream=new EventSource('/'+p.port)
+ stream.onerror=()=>{p.last=-Infinity;p.closed=null;p.history=[]}
+ stream.onmessage=e=>{
+  const raw=e.data.split(',').map(Number)
+  if(!valid(raw)){stream.onerror();return}
+  if(performance.now()-p.last>550){p.closed=null;p.history=[]}
+  p.last=performance.now();p.raw=raw
+  p.history.push({raw,t:p.last})
+  if(p.history.length>5)p.history.shift()
+ }
+}
 function connect(p,name){
- p.stream?.close()
+ p.stream?.close();p.stream=null
  p.port=name;p.last=-Infinity;p.closed=null;p.raw=null;p.first=null;p.note='';p.history=[]
  p.cal=JSON.parse(localStorage.getItem('six:'+p.i+':'+name)||'null')
  localStorage.setItem('port'+p.i,name)
- if(name){
-  const stream=p.stream=new EventSource('/'+name)
-  stream.onerror=()=>{p.last=-Infinity;p.closed=null;p.history=[]}
-  stream.onmessage=e=>{
-   const raw=e.data.split(',').map(Number)
-   if(!valid(raw)){stream.onerror();return}
-   if(performance.now()-p.last>550){p.closed=null;p.history=[]}
-   p.last=performance.now();p.raw=raw
-   p.history.push({raw,t:p.last})
-   if(p.history.length>5)p.history.shift()
-  }
- }
+ listen(p)
  status(p)
 }
 function calibrate(group,second){
@@ -241,6 +258,6 @@ $('#settings').onclick=()=>{keys.clear();if(reference)$('#reference').click();di
 dialog.onclose=()=>{previous=performance.now();$('#settings').blur()}
 $('#close').onclick=()=>dialog.close()
 $('#scan').onclick=scan
-document.onvisibilitychange=()=>{previous=performance.now()}
+document.onvisibilitychange=()=>{previous=performance.now();streams()}
 setInterval(()=>players.forEach(status),200)
 requestAnimationFrame(loop)

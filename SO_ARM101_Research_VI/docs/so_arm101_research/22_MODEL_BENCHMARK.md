@@ -15,7 +15,7 @@ Mục tiêu là gắp đúng vật, nhả trong hộp và không cần can thi�
 |π0 và π0.5|VLM và chuyên gia liên tục|fine-tune, nhiều bước|ngôn ngữ, đa nhiệm|E trên kit, kiểm format và giấy phép|
 |GR00T N1.5|VLA → đoạn|thích nghi theo embodiment|ngôn ngữ và ảnh|B mô phỏng LeIsaac, chưa xác nhận Pro|
 
-[Factory v0.4.4](https://github.com/huggingface/lerobot/blob/v0.4.4/src/lerobot/policies/factory.py) có các nhánh act, diffusion, vqbet, pi0, pi05, sac, smolvla, groot, xvla, wall_x và tdmpc. Có nhánh khởi tạo không bảo đảm có trọng số phù hợp. Xem nguồn gốc và các kết quả A trong chương 25.
+[Factory v0.4.4](https://github.com/huggingface/lerobot/blob/v0.4.4/src/lerobot/policies/factory.py) có các nhánh act, diffusion, vqbet, pi0, pi0_fast, pi05, sac, reward_classifier, smolvla, sarm, groot, xvla, wall_x và tdmpc. Có nhánh khởi tạo không bảo đảm có trọng số phù hợp. Xem nguồn gốc và các kết quả A trong chương 25.
 
 ## Thí nghiệm có thể bác bỏ
 
@@ -34,4 +34,4 @@ Mục tiêu là gắp đúng vật, nhả trong hộp và không cần can thi�
 |Hồi quy q|0,972|2,129|3,811|2,230|0,586|3,181|
 |Hồi quy q và Δq|0,393|1,000|2,128|1,281|0,280|2,403|
 
-Đơn vị như dữ liệu lưu. Hồi quy có lịch sử tốt hơn cả hai đối chứng trên sáu trung bình. Riêng kẹp ở lượt 3 lại tệ hơn giữ nguyên (3,046 so với 1,782). Xu hướng chuyển động có thể giải thích lệnh trong các đoạn trơn, chưa chắc dự báo được thời điểm đổi pha. Chưa biết liệu trễ thu có giải thích một phần hiệu ứng. Các fold dùng chung dữ liệu train. Không suy ý nghĩa thống kê hoặc tỷ lệ gắp thành công. Bước kế tiếp là khóa giao thức và dùng episode chưa xem, phân tích riêng pha đóng kẹp cùng ảnh.
+Đơn vị như dữ liệu lưu. Hồi quy có lịch sử tốt hơn cả hai đối chứng trên sáu trung bình. Xét từng lượt, có bốn ô lại tệ hơn giữ nguyên: kẹp lượt 1 (2,095 so với 1,505), gập khuỷu lượt 2 (2,636 so với 2,601), gập cổ tay lượt 2 (2,111 so với 1,975) và kẹp lượt 3 (3,046 so với 1,782). Xu hướng chuyển động có thể giải thích lệnh trong các đoạn trơn, chưa chắc dự báo được thời điểm đổi pha. Chưa biết liệu trễ thu có giải thích một phần hiệu ứng. Các fold dùng chung dữ liệu train. Không suy ý nghĩa thống kê hoặc tỷ lệ gắp thành công. Bước kế tiếp là khóa giao thức và dùng episode chưa xem, phân tích riêng pha đóng kẹp cùng ảnh.

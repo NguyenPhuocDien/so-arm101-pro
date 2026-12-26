@@ -5,7 +5,7 @@ Combines the best ideas from:
 - IliaLarchenko/robot_MCP: live camera snapshot tool for multimodal AI agents
 
 Plus upgrades specifically for SO-ARM101 Pro (2 pairs, Windows 11):
-- Native bimanual support (`arm="left" | "right"`)
+- One pair by default (`arm="follower"`), optional second pair (`arm="left" | "right"`)
 - Full Feetech STS3215 servo telemetry (Position, Velocity, Load, Current, Voltage, Temperature)
 - Smoothstep interpolated motion (no jerky snaps on 12V Followers)
 - Mock mode (`--mock`) so AI agents can test every tool before hardware is plugged in
@@ -15,14 +15,18 @@ from __future__ import annotations
 
 import argparse
 import base64
+import functools
 import json
+import math
 import sys
+import threading
 import time
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 CONFIG_PATH = Path(__file__).parent / "config.json"
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
@@ -36,7 +40,23 @@ JOINT_NAMES = [
     "gripper",
 ]
 
+MAX_AVG_SPEED = 90.0  # deg/s (gripper: %/s), same average speed as scripts/lock_start_pose.py
+
 mcp = MCPServer("so101_pro")
+
+
+def tool(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Register an MCP tool. mcp 2.x hides the text of any exception but ToolError, so convert it here."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    mcp.tool()(wrapper)
+    return fn
 
 
 def load_config() -> dict[str, Any]:
@@ -51,6 +71,9 @@ class MockArm:
         self.name = name
         self.joints = dict(home_pose)
         self.connected = True
+        self.lock = threading.RLock()
+        self.motion_lock = threading.Lock()
+        self.stop_count = 0
 
     def get_positions(self) -> dict[str, float]:
         return dict(self.joints)
@@ -71,8 +94,11 @@ class MockArm:
     def set_positions(self, targets: dict[str, float]) -> None:
         self.joints.update(targets)
 
-    def emergency_stop(self) -> None:
+    def prepare_motion(self, start: dict[str, float]) -> None:
         pass
+
+    def emergency_stop(self) -> None:
+        self.stop_count += 1
 
 
 class RealArm:
@@ -94,20 +120,48 @@ class RealArm:
             )
         )
         self.connected = False
+        self.torque_on = False
+        # MCP runs each tool in its own thread: `lock` guards the bus, `motion_lock` allows one motion at a
+        # time, and `stop_count` lets emergency_stop cancel a motion that is already running.
+        self.lock = threading.RLock()
+        self.motion_lock = threading.Lock()
+        self.stop_count = 0
 
     def ensure_connected(self) -> None:
-        if not self.connected:
-            self.robot.connect()
+        """Open the bus for reading. Torque stays off until the first motion (see prepare_motion)."""
+        with self.lock:
+            if self.connected:
+                return
+            # Not robot.connect(): it asks for calibration on stdin, which carries the MCP protocol here.
+            self.robot.bus.connect()
+            try:
+                if not self.robot.is_calibrated:
+                    raise RuntimeError(
+                        f"Arm '{self.name}' ({self.port}) does not match LeRobot calibration '{self.arm_id}'. "
+                        "Calibrate it with scripts/2_calibrate_single.ps1 first."
+                    )
+            except Exception:
+                self.robot.bus.disconnect(disable_torque=False)
+                raise
             self.connected = True
+
+    def prepare_motion(self, start: dict[str, float]) -> None:
+        """Turn torque on while holding the current pose (first motion, or first one after emergency_stop)."""
+        if not self.torque_on:
+            self.set_positions(start)
+            self.robot.configure()
+            self.torque_on = True
 
     def get_positions(self) -> dict[str, float]:
         self.ensure_connected()
-        raw = self.robot.bus.sync_read("Present_Position", num_retry=2)
+        with self.lock:
+            raw = self.robot.bus.sync_read("Present_Position", num_retry=2)
         return {k: round(float(v), 2) for k, v in raw.items()}
 
     def get_telemetry(self) -> dict[str, dict[str, float]]:
         self.ensure_connected()
-        pos = self.robot.bus.sync_read("Present_Position", num_retry=2)
+        with self.lock:
+            pos = self.robot.bus.sync_read("Present_Position", num_retry=2)
         out: dict[str, dict[str, float]] = {j: {"position_deg": round(float(pos.get(j, 0.0)), 2)} for j in JOINT_NAMES}
         for reg, key, scale in [
             ("Present_Velocity", "velocity", 1.0),
@@ -117,7 +171,8 @@ class RealArm:
             ("Present_Temperature", "temperature_c", 1.0),
         ]:
             try:
-                vals = self.robot.bus.sync_read(reg, num_retry=1)
+                with self.lock:
+                    vals = self.robot.bus.sync_read(reg, num_retry=1)
                 for j in JOINT_NAMES:
                     if j in vals:
                         out[j][key] = round(float(vals[j]) * scale, 2)
@@ -128,14 +183,23 @@ class RealArm:
 
     def set_positions(self, targets: dict[str, float]) -> None:
         self.ensure_connected()
-        self.robot.bus.sync_write("Goal_Position", targets)
+        with self.lock:
+            self.robot.bus.sync_write("Goal_Position", targets)
 
     def emergency_stop(self) -> None:
-        if self.connected:
-            try:
-                self.robot.bus.disable_torque()
-            except Exception:
-                pass
+        self.stop_count += 1
+        with self.lock:
+            if not self.connected:
+                raise RuntimeError("Not connected by this MCP server.")
+            self.torque_on = False
+            self.robot.bus.disable_torque(num_retry=5)
+
+    def disconnect(self) -> None:
+        self.stop_count += 1
+        with self.lock:
+            if self.connected:
+                self.connected = False
+                self.robot.disconnect()
 
 
 class ArmManager:
@@ -144,21 +208,33 @@ class ArmManager:
         self.cfg = load_config()
         home = self.cfg["safe_poses"]["home"]
         self.arms: dict[str, MockArm | RealArm] = {}
-        for side, info in self.cfg["arms"].items():
-            if mock:
+        self.arms_lock = threading.Lock()
+        if mock:
+            for side in self.cfg["arms"]:
                 self.arms[side] = MockArm(side, home)
-            elif not info["port"].startswith("COM_REPLACE_"):
-                self.arms[side] = RealArm(side, info["port"], info["id"])
 
     def get(self, arm: str) -> MockArm | RealArm:
         key = arm.lower()
-        if key not in self.arms:
-            info = self.cfg["arms"].get(key)
-            if info and not self.mock:
+        with self.arms_lock:
+            if key not in self.arms:
+                info = self.cfg["arms"].get(key)
+                if not info or self.mock:
+                    raise ValueError(f"Unknown arm '{arm}'. Use 'follower' (or 'left'/'right' for 2-pair).")
+                self.check_follower_port(key, info["port"])
                 self.arms[key] = RealArm(key, info["port"], info["id"])
-                return self.arms[key]
-            raise ValueError(f"Unknown arm '{arm}'. Use 'follower' (or 'left'/'right' for 2-pair).")
-        return self.arms[key]
+            return self.arms[key]
+
+    def check_follower_port(self, key: str, port: str) -> None:
+        """Refuse to drive a 5V Leader: config may still map 'left' to its port, or the ports were swapped."""
+        from serial.tools.list_ports import comports
+
+        if port.startswith("COM_REPLACE_"):
+            raise ValueError(f"Arm '{key}' has no COM port in config.json yet.")
+        leaders = (self.cfg["pair"]["leader"], self.cfg.get("spare_leader") or {})
+        serial_number = next((p.serial_number for p in comports() if p.device == port), None)
+        for leader in leaders:
+            if port == leader.get("port") or (serial_number and serial_number == leader.get("usb_serial_number")):
+                raise ValueError(f"Arm '{key}' is on {port}, which is a 5V Leader. Use arm='follower'.")
 
     def validate_targets(self, targets: dict[str, float]) -> dict[str, float]:
         limits = self.cfg["joint_limits_deg"]
@@ -168,37 +244,67 @@ class ArmManager:
                 raise ValueError(f"Unknown joint '{joint}'. Valid: {JOINT_NAMES}")
             lo, hi = limits[joint]
             v = float(val)
-            if v < lo or v > hi:
+            if not math.isfinite(v) or v < lo or v > hi:
                 raise ValueError(f"Joint '{joint}' target {v:.1f} deg outside safe limits [{lo}, {hi}]")
             checked[joint] = v
         return checked
 
     def move_smooth(self, arm: str, targets: dict[str, float], duration_s: float | None = None) -> dict[str, Any]:
-        dev = self.get(arm)
-        checked = self.validate_targets(targets)
-        start = dev.get_positions()
-        full_goal = {j: checked.get(j, start[j]) for j in JOINT_NAMES}
-
         dur = float(duration_s if duration_s is not None else self.cfg["motion"]["default_duration_s"])
-        hz = int(self.cfg["motion"]["control_hz"])
-        if self.mock or dur <= 0:
-            dev.set_positions(full_goal)
-        else:
-            t0 = time.perf_counter()
-            period = 1.0 / hz
-            step = 0
-            while True:
+        if not math.isfinite(dur) or dur <= 0:
+            raise ValueError(f"duration_s must be a positive finite number of seconds, got {dur}.")
+        checked = self.validate_targets(targets)
+        dev = self.get(arm)
+        if not dev.motion_lock.acquire(blocking=False):
+            raise RuntimeError(f"Arm '{arm}' is still executing another motion.")
+        try:
+            stop_count = dev.stop_count
+            start = dev.get_positions()
+            full_goal = {j: checked.get(j, start[j]) for j in JOINT_NAMES}
+            # Too short a duration would write the full goal at once: stretch it to the distance
+            dur = max(dur, max(abs(full_goal[j] - start[j]) for j in JOINT_NAMES) / MAX_AVG_SPEED)
+            hz = int(self.cfg["motion"]["control_hz"])
+            if self.mock:
+                dev.set_positions(full_goal)
+            else:
+                self._run_smooth(dev, start, full_goal, dur, 1.0 / hz, stop_count)
+        finally:
+            dev.motion_lock.release()
+        return {
+            "arm": arm,
+            "mock": self.mock,
+            "duration_s": round(dur, 3),
+            "final_positions_deg": dev.get_positions(),
+        }
+
+    @staticmethod
+    def _run_smooth(
+        dev: MockArm | RealArm,
+        start: dict[str, float],
+        goal: dict[str, float],
+        dur: float,
+        period: float,
+        stop_count: int,
+    ) -> None:
+        t0 = None
+        step = 0
+        while True:
+            # Checked under the bus lock, so no goal is written once emergency_stop has cut the torque.
+            with dev.lock:
+                if dev.stop_count != stop_count:
+                    raise RuntimeError("Motion cancelled by emergency_stop.")
+                if t0 is None:
+                    dev.prepare_motion(start)
+                    t0 = time.perf_counter()
                 ratio = min(1.0, (time.perf_counter() - t0) / dur)
                 s = ratio * ratio * (3.0 - 2.0 * ratio)  # smoothstep
-                cmd = {j: start[j] + s * (full_goal[j] - start[j]) for j in JOINT_NAMES}
-                dev.set_positions(cmd)
-                if ratio >= 1.0:
-                    break
-                step += 1
-                rem = (t0 + step * period) - time.perf_counter()
-                if rem > 0:
-                    time.sleep(rem)
-        return {"arm": arm, "mock": self.mock, "final_positions_deg": dev.get_positions()}
+                dev.set_positions({j: start[j] + s * (goal[j] - start[j]) for j in JOINT_NAMES})
+            if ratio >= 1.0:
+                break
+            step += 1
+            rem = (t0 + step * period) - time.perf_counter()
+            if rem > 0:
+                time.sleep(rem)
 
 
 MANAGER: ArmManager | None = None
@@ -210,7 +316,7 @@ def mgr() -> ArmManager:
     return MANAGER
 
 
-@mcp.tool()
+@tool
 def get_arm_status(arm: str = "follower") -> dict[str, Any]:
     """Read full STS3215 telemetry (position, velocity, load, current, voltage, temperature).
 
@@ -224,7 +330,7 @@ def get_arm_status(arm: str = "follower") -> dict[str, Any]:
     }
 
 
-@mcp.tool()
+@tool
 def probe_pair() -> dict[str, Any]:
     """Read raw Leader and Follower servo telemetry without enabling torque or moving either arm.
 
@@ -263,7 +369,7 @@ def probe_pair() -> dict[str, Any]:
     return {"mock": False, "position_reference": "raw", "arms": arms}
 
 
-@mcp.tool()
+@tool
 def prepare_leader_handles() -> dict[str, Any]:
     """Set the configured primary and spare Leaders to manual use with torque off.
 
@@ -300,7 +406,7 @@ def prepare_leader_handles() -> dict[str, Any]:
     return {"mock": manager.mock, "leaders": results}
 
 
-@mcp.tool()
+@tool
 def set_pair_teleop(enabled: bool, hardware: bool = False) -> dict[str, Any]:
     """Start or stop Leader-to-Follower teleoperation in the local Web Studio.
 
@@ -333,28 +439,31 @@ def set_pair_teleop(enabled: bool, hardware: bool = False) -> dict[str, Any]:
     return status
 
 
-@mcp.tool()
+@tool
 def list_safe_poses() -> dict[str, dict[str, float]]:
     """List predefined named safe poses loaded from config.json."""
     return mgr().cfg["safe_poses"]
 
 
-@mcp.tool()
+@tool
 def move_to_pose(arm: str, pose_name: str, duration_s: float = 1.2) -> dict[str, Any]:
-    """Smoothly move an arm ('left' or 'right') to a named safe pose."""
+    """Smoothly move an arm ('follower' by default, 'left'/'right' for 2-pair) to a named safe pose."""
     poses = mgr().cfg["safe_poses"]
     if pose_name not in poses:
         raise ValueError(f"Unknown pose '{pose_name}'. Available: {list(poses)}")
     return mgr().move_smooth(arm, poses[pose_name], duration_s=duration_s)
 
 
-@mcp.tool()
+@tool
 def move_joints_smooth(arm: str, targets: dict[str, float], duration_s: float = 1.0) -> dict[str, Any]:
-    """Smoothly move specified joints (degrees) on 'left' or 'right' with strict safety limit checks."""
+    """Smoothly move specified joints (degrees) on 'follower' with strict safety limit checks.
+
+    duration_s is stretched when it would exceed 90 deg/s on average; the result reports the value used.
+    """
     return mgr().move_smooth(arm, targets, duration_s=duration_s)
 
 
-@mcp.tool()
+@tool
 def move_joint_by(arm: str, joint: str, delta_degrees: float, duration_s: float = 0.6) -> dict[str, Any]:
     """Adjust a single joint relative to its current position (degrees)."""
     curr = mgr().get(arm).get_positions()
@@ -363,9 +472,11 @@ def move_joint_by(arm: str, joint: str, delta_degrees: float, duration_s: float 
     return mgr().move_smooth(arm, {joint: curr[joint] + float(delta_degrees)}, duration_s=duration_s)
 
 
-@mcp.tool()
+@tool
 def set_gripper(arm: str, open_percent: float, duration_s: float = 0.5) -> dict[str, Any]:
     """Open/close gripper (0=closed, 100=open) and report resulting load/current to verify grasp."""
+    if not math.isfinite(open_percent):
+        raise ValueError(f"open_percent must be a finite number, got {open_percent}.")
     pct = max(0.0, min(100.0, float(open_percent)))
     res = mgr().move_smooth(arm, {"gripper": pct}, duration_s=duration_s)
     tel = mgr().get(arm).get_telemetry().get("gripper", {})
@@ -373,7 +484,7 @@ def set_gripper(arm: str, open_percent: float, duration_s: float = 0.5) -> dict[
     return res
 
 
-@mcp.tool()
+@tool
 def capture_camera(camera_name: str = "overview") -> dict[str, Any]:
     """Capture a live JPEG frame from a configured USB camera for vision-based reasoning."""
     cams = mgr().cfg["cameras"]
@@ -410,13 +521,41 @@ def capture_camera(camera_name: str = "overview") -> dict[str, Any]:
         cap.release()
 
 
-@mcp.tool()
+@tool
 def emergency_stop(arm: str = "all") -> dict[str, Any]:
-    """Immediately disable motor torque on 'follower', 'left', 'right', or 'all' connected arms."""
-    sides = tuple(mgr().arms.keys()) if arm in ("all", "both") else (arm,)
+    """Immediately disable motor torque on 'follower', 'left', 'right', or 'all' connected arms.
+
+    Also cancels any running motion and asks Web Studio to stop, since Studio owns the arms during teleop.
+    Only arms listed in 'stopped' had their torque confirmed off; read 'errors' and 'studio' for the rest.
+    """
+    manager = mgr()
+    sides = tuple(manager.arms.keys()) if arm in ("all", "both") else (arm,)
+    stopped: list[str] = []
+    errors: dict[str, str] = {}
     for s in sides:
-        mgr().get(s).emergency_stop()
-    return {"stopped": list(sides), "mock": mgr().mock}
+        try:
+            manager.get(s).emergency_stop()
+            stopped.append(s)
+        except Exception as exc:
+            errors[s] = str(exc)
+    if manager.mock:
+        if errors:
+            raise ValueError(next(iter(errors.values())))
+        return {"stopped": stopped, "mock": True}
+    return {"stopped": stopped, "errors": errors, "studio": _stop_studio(), "mock": False}
+
+
+def _stop_studio() -> str:
+    connection = HTTPConnection("127.0.0.1", STUDIO_PORT, timeout=5)
+    try:
+        connection.request("POST", "/api/estop", body="{}", headers={"Content-Type": "application/json"})
+        response = connection.getresponse()
+        response.read()
+        return "E-STOP sent" if response.status == 200 else f"E-STOP failed (HTTP {response.status})"
+    except (OSError, HTTPException) as exc:
+        return f"not reachable on port {STUDIO_PORT}: {exc}"
+    finally:
+        connection.close()
 
 
 def main() -> None:
@@ -428,7 +567,15 @@ def main() -> None:
     STUDIO_PORT = args.studio_port
     MANAGER = ArmManager(mock=args.mock)
     print(f"[so101_pro_mcp] Starting (mock={args.mock})...", file=sys.stderr)
-    mcp.run(transport="stdio")
+    try:
+        mcp.run(transport="stdio")
+    finally:
+        for dev in MANAGER.arms.values():
+            if isinstance(dev, RealArm):
+                try:
+                    dev.disconnect()
+                except Exception as exc:
+                    print(f"[so101_pro_mcp] Disconnect failed: {exc}", file=sys.stderr)
 
 
 if __name__ == "__main__":

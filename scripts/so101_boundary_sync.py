@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import sys
 import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -184,6 +185,9 @@ def _sweep_joint(
             problem = f"Đã đi {MAX_TRAVEL_DEG:.0f}° mà chưa gặp cữ — kiểm tra chiều quay hoặc dây."
             break
         with _guard(lock):
+            # Re-check under the lock: an E-STOP may have released torque while we waited for it
+            if abort is not None and abort():
+                return {"aborted": True}
             bus.write_goal_position_ticks(sid, int(round(cmd)))
             st = bus.read_servo_state(sid)
         if st is None:
@@ -205,6 +209,8 @@ def _sweep_joint(
 
     if stop_tick is None:
         with _guard(lock):
+            if abort is not None and abort():
+                return {"aborted": True}
             st = bus.read_servo_state(sid)
             if st is not None:
                 bus.write_goal_position_ticks(sid, int(st["pos_ticks"]))
@@ -213,6 +219,8 @@ def _sweep_joint(
     back_off = int(round(BACK_OFF_DEG * TICKS_PER_DEG))
     hold_goal = max(0, min(4095, stop_tick - direction * back_off))
     with _guard(lock):
+        if abort is not None and abort():
+            return {"aborted": True}
         bus.write_goal_position_ticks(sid, hold_goal)
     time.sleep(0.3)
     with _guard(lock):
@@ -250,22 +258,31 @@ def run_boundary_sync(
         states = _read_all(bus)
         avg_v = _require_follower(states, bus.port)
         start = {name: int(states[name]["pos_ticks"]) for name in JOINT_NAMES}
+        for name in JOINT_NAMES:
+            if not 0 <= start[name] <= 4095:
+                raise RuntimeError(
+                    f"{JOINT_LABELS_VI[name]} đang báo vị trí ngoài 1 vòng (tick={start[name]}) — "
+                    "tắt/bật lại nguồn servo rồi thử lại."
+                )
         limits = {
             name: (_read_u16(bus, sid, ADDR_MIN_LIMIT) or 0, _read_u16(bus, sid, ADDR_MAX_LIMIT) or 4095)
             for sid, name in enumerate(JOINT_NAMES, start=1)
         }
-        for sid, name in enumerate(JOINT_NAMES, start=1):
-            _set_sram_torque_limit(bus, sid, TORQUE_GRIPPER if name == "gripper" else TORQUE_BODY)
-            bus.write_goal_position_ticks(sid, start[name])
+        aborted = abort is not None and abort()
+        if not aborted:
+            for sid, name in enumerate(JOINT_NAMES, start=1):
+                _set_sram_torque_limit(bus, sid, TORQUE_GRIPPER if name == "gripper" else TORQUE_BODY)
+                bus.write_goal_position_ticks(sid, start[name])
     time.sleep(0.25)
 
     results: list[dict[str, Any]] = []
-    hold = dict(start)
-    aborted = False
+    hold: dict[str, int | None] = dict(start)
     failed = False
 
     try:
         for name in SWEEP_ORDER:
+            if aborted:
+                break
             sid = JOINT_NAMES.index(name) + 1
             d = dirs[name]
             row: dict[str, Any] = {
@@ -287,6 +304,7 @@ def run_boundary_sync(
                 continue
 
             say(f"Đang tìm biên {JOINT_LABELS_VI[name]} ({_direction_text(d)})…")
+            hold[name] = None  # moving: until the stop is found, only the live position is safe to hold
             res = _sweep_joint(
                 bus, sid, name, d, start[name], limits[name], lock=lock, abort=abort, hz=hz, speed_dps=speed_dps
             )
@@ -333,11 +351,21 @@ def run_boundary_sync(
             results.append(row)
     finally:
         with _guard(lock):
-            for sid, name in enumerate(JOINT_NAMES, start=1):
-                _set_sram_torque_limit(bus, sid, 500 if name == "gripper" else 1000)
-            if not aborted:
+            aborted = aborted or (abort is not None and abort())
+            try:
+                if not aborted:
+                    for sid, name in enumerate(JOINT_NAMES, start=1):
+                        goal = hold[name]
+                        if goal is None:
+                            # Sweep failed or was interrupted: hold here, never snap back to the start tick
+                            st = bus.read_servo_state(sid)
+                            if st is None:
+                                continue
+                            goal = int(st["pos_ticks"])
+                        bus.write_goal_position_ticks(sid, goal)
+            finally:
                 for sid, name in enumerate(JOINT_NAMES, start=1):
-                    bus.write_goal_position_ticks(sid, hold[name])
+                    _set_sram_torque_limit(bus, sid, 500 if name == "gripper" else 1000)
         say("")
 
     graded = [r["grade"] for r in results if r["grade"] != "skip"]
@@ -387,6 +415,8 @@ def save_reference(reference: dict[str, Any]) -> None:
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")  # cp1252 khi chuyển hướng ra file sẽ lỗi giữa chừng
     ap = argparse.ArgumentParser(description="SO-ARM101 Pro: tìm biên (cữ chặn) để đồng bộ Follower")
     ap.add_argument("--port", default="COM13", help="Cổng COM của Follower 12V")
     mode = ap.add_mutually_exclusive_group(required=True)

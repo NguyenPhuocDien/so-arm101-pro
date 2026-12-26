@@ -36,4 +36,4 @@ Bằng chứng ở mức README của tác giả về SO101 hoặc biến thể 
 |[adsade5/so101-ros2-tactile-guard](https://github.com/adsade5/so101-ros2-tactile-guard)|Phản hồi xúc giác, cần phần cứng bổ sung|
 |[rxceed/lerobot-so101-smolvla-pick-and-place](https://github.com/rxceed/lerobot-so101-smolvla-pick-and-place)|SmolVLA gắp đặt, [data](https://huggingface.co/datasets/rxceed/so101-smolvla-persepsi-robot) và [model](https://huggingface.co/rxceed/smolvla-so-101-pick-and-place)|
 |[zwaneiz/so101-vla-pickplace](https://github.com/zwaneiz/so101-vla-pickplace)|Thử tuân thủ câu lệnh khi có hai đĩa trong sim|
-|[Daevin04/SO101-Robotic-Arm-RL](https://github.com/Daevin04/SO101-Robotic-Arm-RL)|RL curriculum học gắp trong mô phỏng|
+|[Daevin04/SO101-Robotic-Arm-RL](https://github.com/Daevin04/SO101-Robotic-Arm-RL)|RL curriculum học gắp trong mô phỏng. Liên kết trả lỗi 404 khi kiểm tra ngày 26/12/2026|

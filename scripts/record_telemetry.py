@@ -4,7 +4,7 @@ Unlike upstream `lerobot-record` (which only logs `Present_Position`), this scri
 captures full servo telemetry to Parquet for grasp-force modeling, stall/anomaly
 detection, and thermal/health analysis:
 - High-rate (every tick): Present_Position, Present_Velocity, Present_Load, Present_Current
-  (plus Leader target action when Leader ports are provided)
+  (Follower only: the script owns the COM port, so it cannot run next to teleop or the UI)
 - Low-rate (`--slow_hz`, default 1.0 Hz): Present_Voltage, Present_Temperature
   (keeps USB serial loop fast without sacrificing health monitoring)
 
@@ -54,10 +54,11 @@ def read_bus_safe(bus, reg: str, num_retry: int = 1) -> dict[str, float]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="SO-ARM101 Pro Full STS3215 Telemetry Recorder")
-    parser.add_argument("--mode", choices=["left", "right", "both"], default="both")
+    parser.add_argument("--mode", choices=["single", "left", "right", "both"], default="both")
+    parser.add_argument("--follower_port", type=str, default="", help="Follower COM port (--mode single)")
     parser.add_argument("--left_follower_port", type=str, default="")
     parser.add_argument("--right_follower_port", type=str, default="")
-    parser.add_argument("--follower_id", type=str, default="bimanual_follower")
+    parser.add_argument("--follower_id", type=str, default="", help="Default: so101_follower (single), bimanual_follower")
     parser.add_argument("--hz", type=float, default=30.0, help="High-rate logging frequency (Hz)")
     parser.add_argument("--slow_hz", type=float, default=1.0, help="Voltage/temperature polling (Hz)")
     parser.add_argument("--duration_s", type=float, default=30.0, help="Recording duration (seconds)")
@@ -65,7 +66,9 @@ def main() -> None:
     parser.add_argument("--mock", action="store_true", help="Generate simulated telemetry without hardware")
     args = parser.parse_args()
 
-    sides = ["left", "right"] if args.mode == "both" else [args.mode]
+    single = args.mode == "single"
+    sides = ["left", "right"] if args.mode == "both" else ["follower"] if single else [args.mode]
+    follower_id = args.follower_id or ("so101_follower" if single else "bimanual_follower")
     out_path = (
         Path(args.out)
         if args.out
@@ -77,21 +80,33 @@ def main() -> None:
     if not args.mock:
         from lerobot.robots.so_follower import SOFollower, SOFollowerRobotConfig
 
-        port_map = {"left": args.left_follower_port, "right": args.right_follower_port}
+        port_map = {
+            "follower": args.follower_port,
+            "left": args.left_follower_port,
+            "right": args.right_follower_port,
+        }
         for s in sides:
-            port = port_map[s]
-            if not port:
-                raise SystemExit(f"Thieu --{s}_follower_port (hoac dung --mock de test)")
-            f = SOFollower(
-                SOFollowerRobotConfig(
-                    id=f"{args.follower_id}_{s}",
-                    port=port,
-                    disable_torque_on_disconnect=True,
-                    use_degrees=True,
+            if not port_map[s]:
+                flag = "--follower_port" if single else f"--{s}_follower_port"
+                raise SystemExit(f"Thieu {flag} (hoac dung --mock de test)")
+        try:
+            for s in sides:
+                f = SOFollower(
+                    SOFollowerRobotConfig(
+                        id=follower_id if single else f"{follower_id}_{s}",
+                        port=port_map[s],
+                        disable_torque_on_disconnect=True,
+                        use_degrees=True,
+                    )
                 )
-            )
-            f.connect()
-            followers[s] = f
+                followers[s] = f
+                f.connect()
+        except BaseException:
+            # Mot tay ket noi loi: nha torque ca nhung tay da ket noi truoc do
+            for f in followers.values():
+                if f.is_connected:  # type: ignore[attr-defined]
+                    f.disconnect()  # type: ignore[attr-defined]
+            raise
 
     rows: list[dict[str, float]] = []
     slow_cache: dict[str, dict[str, float]] = {s: {} for s in sides}
@@ -157,6 +172,9 @@ def main() -> None:
 
     table = pa.Table.from_pylist(rows)
     pq.write_table(table, out_path, compression="zstd")
+    lost = sum(1 for row in rows if any(k.endswith(".pos_deg") and v != v for k, v in row.items()))
+    if lost:
+        print(f"[WARN] {lost}/{len(rows)} frames khong doc duoc Present_Position (ghi NaN) - kiem tra cap/nguon!")
     print(f"[Saved] {len(rows)} frames -> {out_path} ({out_path.stat().st_size / 1024:.1f} KB)")
 
 

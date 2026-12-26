@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import serial.tools.list_ports
-from feetech_raw_driver import ADDR_GOAL_POSITION, INST_WRITE, FeetechRawBus
+from feetech_raw_driver import ADDR_GOAL_POSITION, ADDR_TORQUE_ENABLE, INST_READ, INST_WRITE, FeetechRawBus
 from so101_boundary_sync import build_reference, plan_boundary_sync, run_boundary_sync
 from so101_ronin_autotune import (
     CANONICAL_ORIGIN_DEG,
@@ -43,7 +43,7 @@ from so101_ronin_autotune import (
     ronin_autotune_stiffness,
     sync_profile_with_magnet_invariant,
 )
-from so101_rs4_check import JOINT_LABELS_VI, run_gimbal_check_on_bus, run_gimbal_check_port
+from so101_rs4_check import JOINT_LABELS_VI, _set_sram_torque_limit, run_gimbal_check_on_bus
 from so101_sp041_sync import (
     STS3215_MODEL_NUMBER,
     URDF_AXES,
@@ -89,6 +89,13 @@ JOINT_NAMES = [
     "gripper",
 ]
 ROLES = ("follower", "leader")
+MAX_BODY_BYTES = 1_000_000
+RAMP_DIRECT_DEG = 8.0    # Bước nhỏ (kéo thanh trượt, luồng lệnh 30 Hz) gửi thẳng, bước lớn hơn đi theo dốc tốc độ
+RAMP_SPEED_DPS = 90.0    # Bằng MAX_AVG_SPEED_DPS của scripts/lock_start_pose.py
+RAMP_ACCEL_DPS2 = 360.0
+FOLLOWER_VOLTS_OK = (9.0, 14.0)
+FOLLOWER_MAX_TEMP_C = 65  # STS3215 tự ngắt ở khoảng 70°C
+TELEOP_MAX_MISSES = 3     # Số khung đọc lỗi liên tiếp được phép giữ nguyên lệnh cũ
 
 
 def load_config() -> dict[str, Any]:
@@ -105,6 +112,9 @@ def load_config() -> dict[str, Any]:
         for j in JOINT_NAMES:
             r_map.setdefault(j, False)
     # Ensure gripper software limit never blocks true mechanical jaw closure (~ -33 deg on SO-101 Follower)
+    cfg.setdefault("arms", {}).setdefault(
+        "follower", {"port": cfg["pair"]["follower"]["port"], "id": cfg["pair"]["follower"]["id"]}
+    )
     g_lim = cfg.setdefault("joint_limits_deg", {}).get("gripper", [-36.0, 105.0])
     cfg["joint_limits_deg"]["gripper"] = [min(-36.0, float(g_lim[0])), max(105.0, float(g_lim[1]))]
     return cfg
@@ -144,9 +154,60 @@ def scan_usb_ports() -> dict[str, Any]:
     return {"usb_ports": usb, "hidden_bluetooth": bt}
 
 
+def _finite(value: Any, name: str) -> float:
+    """max()/min() silently turn NaN into the joint limit, so reject it before clamping."""
+    if isinstance(value, bool) or not math.isfinite(float(value)):
+        raise ValueError(f"Giá trị {name} không hợp lệ: {value}")
+    return float(value)
+
+
+def _port_name(value: Any) -> str | None:
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"Tên cổng COM không hợp lệ: {value}")
+    return value.strip() if value else value
+
+
+class MotionCancelled(RuntimeError):
+    """E-STOP arrived after this motion was requested."""
+
+
+class _MotionBus(FeetechRawBus):
+    """View of an open bus for one motion: goal / torque-on writes are refused once it is cancelled.
+
+    Check and write happen under `gate`, and E-STOP cancels under the same gate before it broadcasts
+    torque OFF, so no goal or torque-on packet can follow that broadcast.
+    """
+
+    def __init__(self, bus: FeetechRawBus, gate: Any, cancelled: Any) -> None:
+        super().__init__(bus.port, bus.baudrate, bus.timeout)
+        self._bus, self._gate, self._cancelled = bus, gate, cancelled
+
+    def _transact(self, servo_id: int, inst: int, params: bytes = b"", expect_len: int = 0) -> bytes | None:
+        if inst == INST_WRITE:
+            covers = range(params[0], params[0] + len(params) - 1)
+            torque_on = ADDR_TORQUE_ENABLE in covers and params[1 + ADDR_TORQUE_ENABLE - params[0]] != 0
+            if not torque_on and ADDR_GOAL_POSITION not in covers:
+                # Torque OFF, torque limits and EEPROM lock sequences must still complete
+                return self._bus._transact(servo_id, inst, params, expect_len)
+        with self._gate:
+            if self._cancelled():
+                raise MotionCancelled("Đã dừng theo lệnh E-STOP.")
+            return self._bus._transact(servo_id, inst, params, expect_len)
+
+
 class ControllerState:
     def __init__(self) -> None:
         self.lock = threading.RLock()
+        self._motion_gate = threading.Lock()
+        self._stop_epoch = 0  # +1 at every E-STOP; a motion requested under an older epoch must not run
+        self._estop_pending = False  # Status reads step aside while E-STOP waits for the serial line
+        self._estop_waiting = False  # E-STOP waits for self.lock: scans and connects must give it back at once
+        self._estop_latched = False  # Refuses /api/move until the operator re-enables the arm on purpose
+        self._temp_bus: FeetechRawBus | None = None
+        self._left_follower_port: str | None = None  # Closed without releasing torque: E-STOP must still reach it
+        self._ramp: dict[str, dict[str, float]] = {}  # joint -> cur / goal / v, in ticks (raw) or deg, % (LeRobot)
+        self._ramp_thread: threading.Thread | None = None
+        self._lerobot_health_at = 0.0
         self.cfg = load_config()
         self.backend = "mock"
         self.connected = {"follower": True, "leader": True}
@@ -186,8 +247,50 @@ class ControllerState:
         if was and reason:
             self.log(f"Da tat Teleop ({reason}).")
 
+    def _check_epoch(self, epoch: int) -> None:
+        if epoch != self._stop_epoch:
+            raise MotionCancelled("Đã hủy lệnh vì E-STOP vừa được nhấn.")
+
+    def _yield_to_estop(self) -> None:
+        if self._estop_waiting:
+            raise MotionCancelled("Đã hủy thao tác vì E-STOP vừa được nhấn.")
+
+    def _motion_bus(self, bus: FeetechRawBus, epoch: int, worker: threading.Thread | None = None) -> _MotionBus:
+        return _MotionBus(
+            bus,
+            self._motion_gate,
+            lambda: epoch != self._stop_epoch or (worker is not None and self._setup_thread is not worker),
+        )
+
+    def _restore_torque_limits(self, bus: FeetechRawBus) -> None:
+        """A cancelled soft-torque routine leaves its low RAM limit behind (1000 body / 500 gripper is normal)."""
+        with self.lock:
+            if self._setup_thread not in (None, threading.current_thread()):
+                return  # A newer routine already set its own soft limits
+            for sid in range(1, 7):
+                try:
+                    _set_sram_torque_limit(bus, sid, 500 if sid == 6 else 1000)
+                except Exception:
+                    return
+
+    def acknowledge_estop(self, epoch: int, status: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """Lifts the E-STOP latch after a deliberate operator action, unless E-STOP was pressed again meanwhile."""
+        with self.lock:
+            if self._estop_latched and epoch == self._stop_epoch:
+                self._estop_latched = False
+                self.log("Đã mở khóa E-STOP theo thao tác của người dùng.", "warn")
+            if status is None:
+                return self.get_status()
+            status["estop_latched"] = self._estop_latched
+            return status
+
+    def _stop_ramp(self) -> None:
+        self._ramp_thread = None
+        self._ramp.clear()
+
     def disconnect_all(self) -> None:
         self.stop_teleop()
+        self._stop_ramp()
         self._setup_thread = None
         self._close_calib_session()
         for role, dev in list(self.lerobot_devs.items()):
@@ -197,6 +300,8 @@ class ControllerState:
                 self.log(f"Warn disconnect LeRobot {role}: {e}", "warn")
         self.lerobot_devs.clear()
         for role, bus in list(self.raw_buses.items()):
+            if role == "follower":
+                self._left_follower_port = bus.port
             try:
                 bus.disconnect()
             except Exception as e:
@@ -227,10 +332,13 @@ class ControllerState:
                 return self.sse_buses[key]["bus"], False
             bus = FeetechRawBus(port_name, timeout=0.05)
             bus.connect()
-            # Only disable torque automatically if voltage is 5V Leader (< 9V)
-            st1 = bus.read_servo_state(1)
-            if not st1 or float(st1["voltage_v"]) < 9.0:
-                bus.disable_all_torque()
+            try:
+                # Only disable torque automatically if voltage is 5V Leader (< 9V); a lost packet is not proof of 5V
+                if self._voltage_role(bus) == "leader":
+                    bus.disable_all_torque()
+            except Exception:
+                bus.disconnect()
+                raise
             self.sse_buses[key] = {"bus": bus, "refs": 1}
             return bus, False
 
@@ -279,16 +387,38 @@ class ControllerState:
             return "leader"
         return None
 
+    @staticmethod
+    def _read_j1(bus: FeetechRawBus) -> dict[str, Any] | None:
+        """One lost packet must not make an arm look absent (that used to swap in the spare Leader)."""
+        for _ in range(3):
+            st = bus.read_servo_state(1)
+            if st:
+                return st
+        return None
+
+    def _voltage_role(self, bus: FeetechRawBus) -> str | None:
+        st = self._read_j1(bus)
+        return self._role_from_voltage(float(st["voltage_v"])) if st else None
+
     def _probe_role(self, port: str) -> str | None:
-        probe = FeetechRawBus(port, timeout=0.035)
+        self._yield_to_estop()
+        sse_entry = self.sse_buses.get(port.upper())
+        probe = sse_entry["bus"] if sse_entry else FeetechRawBus(port, timeout=0.035)
         try:
-            probe.connect()
-            st = probe.read_servo_state(1)
-        except OSError:
+            if not sse_entry:
+                probe.connect()
+            return self._voltage_role(probe)
+        except (OSError, RuntimeError):
             return None
         finally:
-            probe.disconnect()
-        return self._role_from_voltage(float(st["voltage_v"])) if st else None
+            if not sse_entry:
+                probe.disconnect()
+
+    def _release_sse_port(self, port: str) -> None:
+        """Windows opens a COM port exclusively: free it from the SSE stream (the browser reconnects by itself)."""
+        entry = self.sse_buses.pop(port.upper(), None)
+        if entry:
+            entry["bus"].disconnect()
 
     def _raw_bus_by_voltage(self, role: str) -> FeetechRawBus | None:
         for bus in self.raw_buses.values():
@@ -334,9 +464,12 @@ class ControllerState:
 
     def connect_arm(self, side: str) -> dict[str, Any]:
         role = self._norm_role(side)
+        epoch = self._stop_epoch
         with self.lock:
             if self._setup_thread is not None:
                 raise RuntimeError("Follower đang về tư thế đã lưu.")
+            if self.calib_session and self.calib_session["role"] == role:
+                raise RuntimeError("Tay này đang hiệu chuẩn. Hãy lưu hoặc hủy hiệu chuẩn trước khi kết nối.")
             if self.backend == "observe":
                 self._observe_scan_at = 0.0
                 return self.get_status()
@@ -346,6 +479,26 @@ class ControllerState:
                 return self.get_status()
             info = self.cfg["pair"][role]
             port = info["port"]
+            held_raw, held_lr = self.raw_buses.get(role), self.lerobot_devs.get(role)
+            if held_raw is not None or held_lr is not None:
+                held_port = held_raw.port if held_raw is not None else held_lr.config.port
+                if self.connected[role] and held_port.upper() == port.upper():
+                    # Already open: probing our own port fails and would pick another arm
+                    try:
+                        status = self.get_status()
+                        if self.connected[role]:
+                            return status
+                    except Exception:
+                        pass  # Dead handle (USB replugged): reopen below
+                self.stop_teleop("đổi cổng kết nối")
+                self._stop_ramp()
+                self.raw_buses.pop(role, None)
+                self.lerobot_devs.pop(role, None)
+                self.connected[role] = False
+                try:
+                    (held_raw or held_lr).disconnect()
+                except Exception as exc:
+                    self.log(f"Warn disconnect {role}: {exc}", "warn")
             if port.startswith("COM_REPLACE_") or self._probe_role(port) != role:
                 port = self._auto_find_hardware_port(role)
                 serial_number = next((p.serial_number for p in serial.tools.list_ports.comports() if p.device == port), None)
@@ -357,6 +510,7 @@ class ControllerState:
                 label = "Follower 12V" if role == "follower" else "Leader 5V"
                 self.log(f"Tự gán {label} = {port} theo điện áp đo được (cổng cũ trong cấu hình không đúng vai trò).")
             if self.backend == "lerobot":
+                self._release_sse_port(port)
                 if role == "follower":
                     from lerobot.robots.so_follower import SOFollower, SOFollowerRobotConfig
 
@@ -380,8 +534,15 @@ class ControllerState:
                             num_read_retries=2,
                         )
                     )
-                dev.connect(calibrate=False)
-                if not dev.is_calibrated:
+                try:
+                    dev.connect(calibrate=False)
+                    calibrated = dev.is_calibrated
+                    self._check_epoch(epoch)  # connect() turns Follower torque on
+                except Exception:
+                    if dev.bus.is_connected:
+                        dev.disconnect()
+                    raise
+                if not calibrated:
                     dev.disconnect()
                     raise RuntimeError(
                         f"Tay {role.upper()} ({port}) chưa khớp file hiệu chuẩn LeRobot. "
@@ -394,6 +555,8 @@ class ControllerState:
                         pass
                 self.lerobot_devs[role] = dev
                 self.connected[role] = True
+                if role == "follower":
+                    self._left_follower_port = None
                 self.log(f"[LeRobot] Connected {role.upper()} ({port}, id={info['id']}).")
             elif self.backend == "feetech_raw":
                 sse_entry = self.sse_buses.pop(port.upper(), None)
@@ -403,17 +566,30 @@ class ControllerState:
                     bus = FeetechRawBus(port)
                     bus.connect()
                 if role == "leader":
-                    bus.disable_all_torque()
+                    try:
+                        bus.disable_all_torque()
+                    except Exception:
+                        bus.disconnect()
+                        raise
+                if self._estop_waiting:
+                    bus.disconnect()
+                    self._yield_to_estop()
                 # Reconcile persistent 12-bit magnet invariant (`magnet_zero`) across power cycles & offset edits!
                 prof = self.get_sp041_profile(role, port)
                 if prof is not None:
                     try:
                         if sync_profile_with_magnet_invariant(bus, prof, auto_recenter_follower=(role == "follower")):
                             save_config(self.cfg)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        # Unverified zero ticks would send absolute angles to the wrong place
+                        bus.disconnect()
+                        raise RuntimeError(
+                            f"Chưa đối chiếu được mốc từ tính của {role.upper()} ({port}), hãy kết nối lại: {exc}"
+                        ) from exc
                 self.raw_buses[role] = bus
                 self.connected[role] = True
+                if role == "follower":
+                    self._left_follower_port = None
                 self.log(
                     f"[Raw Serial] Connected {role.upper()} ({port} @ 1Mbaud"
                     + (", torque OFF" if role == "leader" else "")
@@ -448,15 +624,23 @@ class ControllerState:
 
     def get_sp041_profile(self, role: str, port: str | None = None) -> dict[str, Any] | None:
         profiles = self.cfg.get("sp041_profiles") or {}
+        sn = None
         if port:
             sn = self._port_serial(port)
             if sn and profile_valid(profiles.get(f"sn:{sn}")):
                 return profiles[f"sn:{sn}"]
-            if profile_valid(profiles.get(f"port:{port.upper()}")):
-                return profiles[f"port:{port.upper()}"]
-        if profile_valid(profiles.get(role)):
+            by_port = profiles.get(f"port:{port.upper()}")
+            if profile_valid(by_port) and not self._other_arm(by_port, sn):
+                return by_port
+        if profile_valid(profiles.get(role)) and not self._other_arm(profiles[role], sn):
             return profiles[role]
         return None
+
+    @staticmethod
+    def _other_arm(record: dict[str, Any], sn: str | None) -> bool:
+        """True when a record belongs to a different USB serial (e.g. Leader COM11 vs spare COM12)."""
+        owner = record.get("usb_serial_number")
+        return bool(sn and owner and owner != sn)
 
     def _effective_sp041_sign(self, role: str, joint_idx: int, base_sign: int) -> int:
         inv = self.is_joint_inverted(role, JOINT_NAMES[joint_idx])
@@ -469,6 +653,7 @@ class ControllerState:
                 raise RuntimeError("Môi trường Mô phỏng không cần Sync phần cứng. Hãy chọn chế độ Thực tế!")
             if self.teleop_active:
                 self.stop_teleop("chạy Sync khớp SP041")
+            self._stop_ramp()
             if self._setup_thread is not None:
                 raise RuntimeError("Hãy chờ cánh tay dừng chuyển động trước khi Sync.")
 
@@ -507,6 +692,7 @@ class ControllerState:
                             self.connect_arm(r)
                             bus = self.raw_buses[r]
                         else:
+                            self._release_sse_port(port)
                             bus = FeetechRawBus(port)
                             bus.connect()
                             opened_temp.append(bus)
@@ -549,21 +735,30 @@ class ControllerState:
                 if action == "directions":
                     profiles = self.cfg.setdefault("sp041_profiles", {})
                     inv_cfg = self.cfg.setdefault("joint_invert", {})
+                    # Check every arm first: a failure on arm 2 must not leave arm 1 re-centered but unsaved
+                    cals: dict[str, dict[str, Any]] = {}
                     for r in norm_sides:
                         first = self.sp041_pending.get(r)
                         if not first:
                             raise RuntimeError(f"{r.upper()}: Hãy thực hiện '1. Sync mốc' ở cuối hành trình trước khi Nhận chiều.")
                         try:
-                            cal = detect_directions(histories[r], now_ms, first)
+                            cals[r] = detect_directions(histories[r], now_ms, first)
                         except Exception as exc:
                             raise RuntimeError(f"{r.upper()} ({buses[r].port}): {exc}") from exc
 
+                    for r in norm_sides:
+                        cal = cals[r]
                         adjusted_ids: list[int] = []
-                        if r == "follower":
-                            adjusted_ids = recenter_follower_single_turn(buses[r], cal)
+                        try:
+                            if r == "follower":
+                                adjusted_ids = recenter_follower_single_turn(buses[r], cal)
+                            offsets = read_homing_offsets_6(buses[r])
+                        except Exception as exc:
+                            # Homing_Offset may already have changed, so the ticks captured in step 1 are void
+                            self.sp041_pending.pop(r, None)
+                            raise RuntimeError(f"{r.upper()} ({buses[r].port}): {exc} Hãy làm lại từ '1. Sync mốc'.") from exc
 
                         sn = self._port_serial(buses[r].port)
-                        offsets = read_homing_offsets_6(buses[r])
                         record = {
                             **cal,
                             "magnet_zero": [(int(cal["zero"][i]) + offsets[i]) % 4096 for i in range(6)],
@@ -581,12 +776,12 @@ class ControllerState:
                         # Reset manual per-ID invert flags since auto-direction just detected true signs
                         inv_cfg[r] = {j: False for j in JOINT_NAMES}
                         self.sp041_pending.pop(r, None)
+                        save_config(self.cfg)
                         adj_note = f" (đã căn giữa chống nhảy vòng 0/4095 cho ID {adjusted_ids})" if adjusted_ids else ""
                         self.log(
                             f"Bước 2 Nhận chiều SP041 hoàn tất cho {r.upper()} ({buses[r].port}): "
                             f"chiều ID 1–6 = {cal['sign']}{adj_note}!"
                         )
-                    save_config(self.cfg)
                     return self.get_status()
 
                 raise ValueError(f"Thao tác Sync SP041 không hợp lệ: {action}")
@@ -602,11 +797,18 @@ class ControllerState:
             return round(float(lo) + float(hi) - float(val), 2)
         return round(-float(val), 2)
 
+    def _lerobot_inverted(self, dev: Any, role: str, joint: str) -> bool:
+        """LeRobot already flips a 0..100 gripper whose calibration has drive_mode=1: do not flip it twice."""
+        inv = self.is_joint_inverted(role, joint)
+        cal = (getattr(dev, "calibration", None) or {}).get(joint) if joint == "gripper" else None
+        return inv != bool(cal is not None and cal.drive_mode)
+
     def set_joint_invert(self, side: str, joint: str | None = None, inverted: bool | None = None, reset_all: bool = False) -> dict[str, Any]:
         role = self._norm_role(side)
         with self.lock:
             if self.teleop_active:
                 self.stop_teleop("đổi chiều ID khớp — hãy bật lại Teleop để bám mượt an toàn")
+            self._stop_ramp()
             inv = self.cfg.setdefault("joint_invert", {}).setdefault(role, {})
             if reset_all:
                 for j in JOINT_NAMES:
@@ -642,17 +844,24 @@ class ControllerState:
 
     def move_joints(self, side: str, targets: dict[str, float], from_teleop: bool = False) -> dict[str, Any]:
         role = self._norm_role(side)
+        epoch = self._stop_epoch
         limits = self.cfg["joint_limits_deg"]
         clamped: dict[str, float] = {}
         for j, v in targets.items():
             if j not in JOINT_NAMES:
-                continue
+                raise ValueError(f"Khớp không hợp lệ: {j}")
             lo, hi = limits[j]
             if from_teleop and self.backend == "lerobot" and j == "gripper":
                 lo, hi = 0.0, 100.0
-            clamped[j] = round(max(lo, min(hi, float(v))), 2)
+            clamped[j] = round(max(lo, min(hi, _finite(v, j))), 2)
 
         with self.lock:
+            self._check_epoch(epoch)
+            if self.backend != "mock" and not from_teleop and self._estop_latched:
+                # A script still streaming /api/move must not re-energise the arm after E-STOP
+                raise MotionCancelled(
+                    "Đang khóa sau E-STOP. Kiểm tra an toàn rồi bấm Kết nối Follower, bật Teleop hoặc nút 1 chạm để mở khóa."
+                )
             if self.backend == "observe":
                 raise RuntimeError("Theo dõi tay thật chỉ đọc góc. Hãy di chuyển tay bằng tay.")
             if self._setup_thread is not None:
@@ -675,23 +884,46 @@ class ControllerState:
                 if not arm:
                     raise RuntimeError("Follower chua ket noi (LeRobot)")
                 hw_cmd = {
-                    j: (self._invert_value(j, v, lerobot_norm=True) if self.is_joint_inverted("follower", j) else v)
+                    j: (self._invert_value(j, v, lerobot_norm=True) if self._lerobot_inverted(arm, "follower", j) else v)
                     for j, v in clamped.items()
                 }
-                arm.bus.sync_write("Goal_Position", hw_cmd)
+                if from_teleop:
+                    arm.bus.sync_write("Goal_Position", hw_cmd)
+                else:
+                    self._require_healthy_lerobot(arm)
+                    present = arm.bus.sync_read("Present_Position", num_retry=1)
+                    direct: dict[str, float] = {}
+                    for j, goal in hw_cmd.items():
+                        if j in self._ramp:
+                            self._ramp[j]["goal"] = goal
+                        elif abs(goal - float(present[j])) <= RAMP_DIRECT_DEG:
+                            direct[j] = goal
+                        else:
+                            self._ramp[j] = {"cur": float(present[j]), "goal": goal, "v": 0.0}
+                    if direct:
+                        arm.bus.sync_write("Goal_Position", direct)
+                    self._start_ramp(None, epoch)
             elif self.backend == "feetech_raw":
                 bus = self.raw_buses.get("follower")
                 if not bus:
                     raise RuntimeError("Follower chua ket noi (Raw Serial)")
+                bus = self._motion_bus(bus, epoch)
                 prof = self.get_sp041_profile("follower", bus.port)
+                # Read and check every joint before the first write: a refused command must not move half the arm
+                goals: dict[str, tuple[int, int]] = {}
                 for j, val in clamped.items():
                     idx = JOINT_NAMES.index(j)
                     servo_id = idx + 1
+                    cur_st = bus.read_servo_state(servo_id)
+                    if cur_st is None:
+                        raise RuntimeError(f"Không đọc được vị trí servo ID {servo_id} — không gửi lệnh quay.")
+                    cur_raw = int(cur_st["pos_ticks"])
+                    if not 0 <= cur_raw <= 4095:
+                        raise RuntimeError(f"Servo ID {servo_id} báo vị trí ngoài 1 vòng ({cur_raw}) — tắt/bật lại nguồn servo.")
+                    self._require_healthy(j, cur_st["voltage_v"], cur_st["temperature_c"])
                     if prof is not None:
                         # Reflect within working limits [lo, hi] when ID is inverted (so Open <-> Close swaps cleanly without going past the hard stop!)
                         q_hw = self._invert_value(j, val, mock_range=True) if self.is_joint_inverted("follower", j) else val
-                        cur_st = bus.read_servo_state(servo_id)
-                        cur_raw = int(cur_st["pos_ticks"]) if cur_st else None
                         goal_tick = angle_to_raw_tick(
                             q_hw,
                             int(prof["zero"][idx]),
@@ -700,11 +932,108 @@ class ControllerState:
                             current_raw=cur_raw,
                             joint_index=idx,
                         )
-                        bus.write_goal_position_ticks(servo_id, goal_tick)
                     else:
                         hw_val = self._invert_value(j, val) if self.is_joint_inverted("follower", j) else val
-                        bus.write_goal_position_deg(servo_id, hw_val)
+                        goal_tick = max(0, min(4095, int(round(2048 + hw_val * (4096.0 / 360.0)))))
+                    goals[j] = (cur_raw, goal_tick)
+                for j, (cur_raw, goal_tick) in goals.items():
+                    servo_id = JOINT_NAMES.index(j) + 1
+                    if j in self._ramp:
+                        self._ramp[j]["goal"] = float(goal_tick)
+                    elif abs(goal_tick - cur_raw) <= RAMP_DIRECT_DEG * 4096.0 / 360.0:
+                        bus.write_goal_position_ticks(servo_id, goal_tick)
+                    else:
+                        start = self._ramp_start_tick(bus, servo_id, cur_raw)
+                        bus.write_goal_position_ticks(servo_id, start)
+                        self._ramp[j] = {"cur": float(start), "goal": float(goal_tick), "v": 0.0}
+                self._start_ramp(bus, epoch)
             return self.get_status()
+
+    @staticmethod
+    def _require_healthy(joint: str, volts: float, temp_c: float) -> None:
+        lo, hi = FOLLOWER_VOLTS_OK
+        if not lo <= float(volts) <= hi:
+            raise RuntimeError(f"Điện áp {joint} = {volts}V ngoài khoảng {lo:.0f}–{hi:.0f}V của Follower 12V — không cho chạy. Kiểm tra nguồn.")
+        if float(temp_c) >= FOLLOWER_MAX_TEMP_C:
+            raise RuntimeError(f"Servo {joint} đang {temp_c}°C (ngưỡng {FOLLOWER_MAX_TEMP_C}°C) — không cho chạy. Hãy để nguội.")
+
+    def _require_healthy_raw(self, bus: FeetechRawBus) -> None:
+        for sid, joint in enumerate(JOINT_NAMES, start=1):
+            if self._estop_pending:
+                time.sleep(0.01)
+            st = bus.read_servo_state(sid)
+            if st:
+                self._require_healthy(joint, st["voltage_v"], st["temperature_c"])
+
+    def _require_healthy_lerobot(self, arm: Any) -> None:
+        now = time.monotonic()
+        if now < self._lerobot_health_at:  # Two extra bus reads: at most every 2 s, not per slider event
+            return
+        volts = arm.bus.sync_read("Present_Voltage", normalize=False, num_retry=1)
+        temps = arm.bus.sync_read("Present_Temperature", normalize=False, num_retry=1)
+        for j in volts:
+            self._require_healthy(j, float(volts[j]) / 10.0, float(temps[j]))
+        self._lerobot_health_at = now + 2.0
+
+    @staticmethod
+    def _ramp_start_tick(bus: FeetechRawBus, servo_id: int, cur_raw: int) -> int:
+        """Start from the goal a servo is already holding, so gravity sag does not make the arm dip first."""
+        d = bus._transact(servo_id, INST_READ, bytes([ADDR_TORQUE_ENABLE, 4]), expect_len=4)
+        if d and d[0]:
+            held = struct.unpack_from("<H", d, ADDR_GOAL_POSITION - ADDR_TORQUE_ENABLE)[0]
+            if abs(held - cur_raw) <= RAMP_DIRECT_DEG * 4096.0 / 360.0:
+                return held
+        return cur_raw
+
+    def _start_ramp(self, bus: FeetechRawBus | None, epoch: int) -> None:
+        if self._ramp and self._ramp_thread is None:
+            self._ramp_thread = threading.Thread(target=self._ramp_worker, args=(bus, epoch), daemon=True)
+            self._ramp_thread.start()
+
+    def _ramp_worker(self, bus: FeetechRawBus | None, epoch: int) -> None:
+        """Moves each joint in `_ramp` to its goal at a bounded speed. bus=None means the LeRobot Follower."""
+        worker = threading.current_thread()
+        unit = 4096.0 / 360.0 if bus is not None else 1.0
+        v_max, accel = RAMP_SPEED_DPS * unit, RAMP_ACCEL_DPS2 * unit
+        last = time.perf_counter()
+        try:
+            while True:
+                t0 = time.perf_counter()
+                with self.lock:
+                    if self._ramp_thread is not worker:
+                        return
+                    self._check_epoch(epoch)
+                    if not self._ramp:
+                        self._ramp_thread = None
+                        return
+                    dt, last = min(0.05, t0 - last), t0
+                    cmd: dict[str, float] = {}
+                    for j, r in self._ramp.items():
+                        left = r["goal"] - r["cur"]
+                        r["v"] = min(v_max, r["v"] + accel * dt, math.sqrt(2.0 * accel * abs(left)))
+                        step = min(abs(left), max(r["v"] * dt, 0.1 * unit))
+                        r["cur"] += step if left > 0 else -step
+                        cmd[j] = r["cur"]
+                    done = [j for j, r in self._ramp.items() if r["cur"] == r["goal"]]
+                    if bus is None:
+                        self.lerobot_devs["follower"].bus.sync_write("Goal_Position", cmd)
+                    else:
+                        for j, tick in cmd.items():
+                            sid, t = JOINT_NAMES.index(j) + 1, int(round(tick))
+                            if j in done:
+                                bus.write_goal_position_ticks(sid, t)
+                            else:
+                                bus._transact(sid, INST_WRITE, bytes([ADDR_GOAL_POSITION]) + struct.pack("<H", t))
+                    for j in done:
+                        self._ramp.pop(j)
+                rem = 0.02 - (time.perf_counter() - t0)
+                if rem > 0:
+                    time.sleep(rem)
+        except Exception as exc:
+            with self.lock:
+                if self._ramp_thread is worker:
+                    self._stop_ramp()
+                    self.log(f"Dừng di chuyển: {exc}", "error")
 
     def set_teleop(
         self,
@@ -712,7 +1041,9 @@ class ControllerState:
         *,
         expected_backend: str | None = None,
         sync_mode: str | None = None,
+        epoch: int | None = None,
     ) -> dict[str, Any]:
+        epoch = self._stop_epoch if epoch is None else epoch
         with self.lock:
             status = self.get_status if expected_backend is None else self.teleop_status
             if expected_backend is not None and self.backend != expected_backend:
@@ -720,19 +1051,25 @@ class ControllerState:
             if not enabled:
                 self.stop_teleop("nguoi dung tat")
                 return status()
+            self._check_epoch(epoch)
             if self.backend == "observe":
                 raise RuntimeError("Theo dõi tay thật không bật Teleop.")
+            if expected_backend == "lerobot" and self._estop_latched:
+                raise RuntimeError("E-STOP is latched: the operator must re-enable the arm in Studio first.")
             if self._setup_thread is not None:
                 raise RuntimeError("Follower đang di chuyển về vị trí gốc.")
             if not (self.connected["follower"] and self.connected["leader"]):
                 raise RuntimeError("Cần kết nối cả Follower (12V) và Leader (5V) trước khi bật Teleop!")
-            if sync_mode in ("auto_1to1", "clutch"):
-                self.teleop_sync_mode = sync_mode
             if self.teleop_active:
                 if sync_mode == "clutch":
+                    self.teleop_sync_mode = "clutch"
                     self._reclutch_requested = True
                 return status()
+            if sync_mode in ("auto_1to1", "clutch"):
+                self.teleop_sync_mode = sync_mode
 
+            self._yield_to_estop()
+            self._stop_ramp()
             start_pose = None
             effective_mode = self.teleop_sync_mode
             if self.backend == "feetech_raw":
@@ -760,6 +1097,10 @@ class ControllerState:
                     self.lerobot_devs[role].is_calibrated for role in ROLES
                 ):
                     raise RuntimeError("Calibrate both arms in LeRobot before starting MCP teleop.")
+                if self.backend == "lerobot":
+                    self._require_healthy_lerobot(self.lerobot_devs["follower"])
+                else:
+                    self._require_healthy_raw(self.raw_buses["follower"])
                 start_pose = self._teleop_positions("follower")
                 if expected_backend == "lerobot":
                     leader_pose = self._teleop_positions("leader")
@@ -772,6 +1113,8 @@ class ControllerState:
                             unit = "percentage points" if joint == "gripper" else "degrees"
                             raise RuntimeError(f"Align {joint} within 10 {unit} before starting MCP teleop.")
             self.teleop_sync_mode = effective_mode
+            self._reclutch_requested = False
+            self._check_epoch(epoch)
             self.teleop_active = True
             if self.backend == "mock":
                 self.mock_pos["follower"] = {
@@ -785,7 +1128,7 @@ class ControllerState:
                 self.log("[MOCK] Da bat Teleop: keo thanh truot Leader (5V) de Follower (12V) bam theo.")
             else:
                 self._teleop_thread = threading.Thread(
-                    target=self._teleop_worker, args=(start_pose, effective_mode), daemon=True
+                    target=self._teleop_worker, args=(start_pose, effective_mode, epoch), daemon=True
                 )
                 self._teleop_thread.start()
                 mode_vi = "Tương đối Clutch (tâm tay cầm hiện tại)" if effective_mode == "clutch" else "Tuyệt đối 1:1 Tự Hòa Nhập"
@@ -795,11 +1138,12 @@ class ControllerState:
     def get_gripper_bounds_deg(self, role: str, port: str | None = None) -> tuple[float, float]:
         gb = self.cfg.get("gripper_bounds") or {}
         entry = None
+        sn = None
         if port:
             sn = self._port_serial(port)
             if sn and isinstance(gb.get(f"sn:{sn}"), dict):
                 entry = gb[f"sn:{sn}"]
-        if entry is None and isinstance(gb.get(role), dict):
+        if entry is None and isinstance(gb.get(role), dict) and not self._other_arm(gb[role], sn):
             entry = gb[role]
         if entry and "closed_deg" in entry and "open_deg" in entry:
             return (float(entry["closed_deg"]), float(entry["open_deg"]))
@@ -809,9 +1153,14 @@ class ControllerState:
 
     def calibrate_gripper_bounds(self) -> dict[str, Any]:
         """Automatically feels Follower ID 6 mechanical Closed & Open stops (21% soft torque) and syncs with Leader!"""
+        epoch = self._stop_epoch
         with self.lock:
+            self._check_epoch(epoch)
             if self.backend == "mock":
                 raise RuntimeError("Chỉ dò biên ngàm kẹp ở môi trường Thực tế!")
+            if self._setup_thread is not None:
+                raise RuntimeError("Hãy chờ cánh tay dừng chuyển động trước khi dò biên ngàm kẹp.")
+            self._stop_ramp()
             was_teleop = self.teleop_active
             was_mode = self.teleop_sync_mode
             if was_teleop:
@@ -821,8 +1170,9 @@ class ControllerState:
             fb = self.raw_buses.get("follower")
             if fb is None:
                 raise RuntimeError("Chưa kết nối được tay Follower 12V để dò biên ngàm kẹp.")
+            self._require_healthy_raw(fb)
             fp = self.get_sp041_profile("follower", fb.port)
-            res = auto_calibrate_follower_gripper_bounds(fb, fp, lock=self.lock)
+            res = auto_calibrate_follower_gripper_bounds(self._motion_bus(fb, epoch), fp, lock=self.lock)
             f_sn = self._port_serial(fb.port)
             gb = self.cfg.setdefault("gripper_bounds", {})
             rec = {**res, "port": fb.port, "usb_serial_number": f_sn, "calibrated_at": time.strftime("%Y-%m-%d %H:%M:%S")}
@@ -853,7 +1203,7 @@ class ControllerState:
                 f"Mở hết {res['open_deg']}° (tick {res['open_tick']}, hành trình {res['span_deg']}°)."
             )
             if was_teleop and self.connected.get("leader"):
-                self.set_teleop(True, sync_mode=was_mode)
+                self.set_teleop(True, sync_mode=was_mode, epoch=epoch)
             return self.get_status()
 
     def reclutch_leader(self) -> dict[str, Any]:
@@ -872,11 +1222,25 @@ class ControllerState:
             raise RuntimeError(f"Incomplete joint positions from {role}.")
         return {joint: positions[joint] for joint in JOINT_NAMES}
 
-    def _teleop_worker_raw(self, start_pose: dict[str, float], sync_mode: str = "auto_1to1") -> None:
+    @staticmethod
+    def _read_frame(bus: FeetechRawBus) -> list[int]:
+        for _ in range(TELEOP_MAX_MISSES):
+            try:
+                return read_raw_positions_6(bus)
+            except MotionCancelled:
+                raise
+            except RuntimeError:
+                continue
+        return read_raw_positions_6(bus)
+
+    def _teleop_worker_raw(self, start_pose: dict[str, float], sync_mode: str, epoch: int) -> None:
         """60 Hz low-latency Teleop supporting both Auto-Blend 1:1 and Da Vinci Clutch modes + Full-Pinch Gripper."""
         alpha, max_step_deg, period = 0.72, 3.8, 1.0 / 60.0
         worker = threading.current_thread()
-        lb, fb = self.raw_buses["leader"], self.raw_buses["follower"]
+        with self.lock:
+            if not self.teleop_active or self._teleop_thread is not worker:
+                return
+            lb, fb = self.raw_buses["leader"], self._motion_bus(self.raw_buses["follower"], epoch)
         lp = self.get_sp041_profile("leader", lb.port)
         fp = self.get_sp041_profile("follower", fb.port)
         lim = self.cfg["joint_limits_deg"]
@@ -913,8 +1277,10 @@ class ControllerState:
         stats = {"n": 0, "slow": 0, "max_ms": 0.0}
         try:
             with self.lock:
-                l_origin_raw = read_raw_positions_6(lb)
-                fraw = read_raw_positions_6(fb)
+                if not self.teleop_active or self._teleop_thread is not worker:
+                    return
+                l_origin_raw = self._read_frame(lb)
+                fraw = self._read_frame(fb)
                 for sid in range(1, 7):
                     fb._transact(sid, INST_WRITE, bytes([ADDR_GOAL_POSITION]) + struct.pack("<H", fraw[sid - 1]))
                     fb.set_torque(sid, True)
@@ -928,17 +1294,27 @@ class ControllerState:
                 soft_start_s = 0.35
 
             t_boot = time.perf_counter()
-            self._reclutch_requested = False
+            misses = 0
 
             while self.teleop_active:
                 t0 = time.perf_counter()
                 with self.lock:
                     if not self.teleop_active or self._teleop_thread is not worker:
                         break
-                    lraw = read_raw_positions_6(lb)
-                    fraw = read_raw_positions_6(fb)
+                    try:
+                        lraw = read_raw_positions_6(lb)
+                        fraw = read_raw_positions_6(fb)
+                        misses = 0
+                    except MotionCancelled:
+                        raise
+                    except RuntimeError:
+                        misses += 1
+                        if misses > TELEOP_MAX_MISSES:
+                            raise
+                        continue  # The Follower keeps holding its last goal
 
                     if self._reclutch_requested:
+                        sync_mode = "clutch"
                         l_origin_raw = list(lraw)
                         anchor_follower = dict(filtered)
                         self._reclutch_requested = False
@@ -1006,9 +1382,9 @@ class ControllerState:
         finally:
             self.teleop_stats = stats
 
-    def _teleop_worker(self, start_pose: dict[str, float], sync_mode: str = "auto_1to1") -> None:
+    def _teleop_worker(self, start_pose: dict[str, float], sync_mode: str, epoch: int) -> None:
         if self.backend == "feetech_raw":
-            return self._teleop_worker_raw(start_pose, sync_mode=sync_mode)
+            return self._teleop_worker_raw(start_pose, sync_mode, epoch)
         alpha = 0.72
         max_step_deg = 3.5
         soft_start_s = 1.8
@@ -1017,6 +1393,7 @@ class ControllerState:
         filtered = dict(start_pose)
         t_boot = time.perf_counter()
         worker = threading.current_thread()
+        misses = 0
 
         while self.teleop_active:
             t0 = time.perf_counter()
@@ -1024,7 +1401,14 @@ class ControllerState:
                 with self.lock:
                     if not self.teleop_active or self._teleop_thread is not worker:
                         break
-                    leader_pose = self._teleop_positions("leader")
+                    try:
+                        leader_pose = self._teleop_positions("leader")
+                        misses = 0
+                    except (ConnectionError, RuntimeError):
+                        misses += 1
+                        if misses > TELEOP_MAX_MISSES:
+                            raise
+                        continue  # The Follower keeps holding its last goal
                     elapsed = t0 - t_boot
                     blend = min(1.0, elapsed / soft_start_s)
                     s = blend * blend * (3.0 - 2.0 * blend)  # smoothstep 0..1
@@ -1073,11 +1457,14 @@ class ControllerState:
                 raise RuntimeError(f"Follower {joint} nằm ngoài hành trình đã hiệu chuẩn hoặc thiếu dữ liệu.")
 
     def setup_pose(self, action: str) -> dict[str, Any]:
+        epoch = self._stop_epoch
         with self.lock:
+            self._check_epoch(epoch)
             if action not in ("save", "return"):
                 raise ValueError("Thao tác tư thế không hợp lệ.")
             if self.teleop_active or self._setup_thread is not None:
                 raise RuntimeError("Tắt Teleop và chờ Follower dừng trước khi dùng tư thế đã lưu.")
+            self._stop_ramp()
             if self.backend == "mock":
                 if action == "save":
                     self.mock_setup_pose = dict(self.mock_pos["follower"])
@@ -1096,12 +1483,16 @@ class ControllerState:
                 avg_v = sum(float(s["voltage_v"]) for s in states.values() if s) / 6.0
                 if avg_v < 9.0:
                     raise RuntimeError(f"Điện áp {avg_v:.1f}V < 9V — chỉ khóa Điểm Start trên tay Follower 12V!")
+                if action == "return":
+                    for j, st in states.items():
+                        self._require_healthy(j, st["voltage_v"], st["temperature_c"])
                 current = {j: int(states[j]["pos_ticks"]) for j in JOINT_NAMES}
                 telemetry = self.read_arm_telemetry("follower")
                 offsets = read_homing_offsets_6(bus)
                 if action == "save":
+                    hold_bus = self._motion_bus(bus, epoch)
                     for idx, j in enumerate(JOINT_NAMES, start=1):
-                        bus.write_goal_position_ticks(idx, current[j])
+                        hold_bus.write_goal_position_ticks(idx, current[j])
                     config = {
                         **self.cfg,
                         "master_start_pose": {
@@ -1134,7 +1525,7 @@ class ControllerState:
                     f_inv = {j: self.is_joint_inverted("follower", j) for j in JOINT_NAMES}
                     worker = threading.Thread(
                         target=self._quintic_start_worker,
-                        args=(bus, prof, target_deg, f_inv),
+                        args=(bus, prof, target_deg, f_inv, epoch),
                         daemon=True,
                     )
                     self._setup_thread = worker
@@ -1198,8 +1589,10 @@ class ControllerState:
         prof: dict[str, Any] | None,
         target_deg: dict[str, float],
         f_inv: dict[str, bool],
+        epoch: int,
     ) -> None:
         worker = threading.current_thread()
+        raw_bus, bus = bus, self._motion_bus(bus, epoch, worker)
         try:
             res = quintic_reset_follower_to_origin(
                 bus,
@@ -1210,11 +1603,15 @@ class ControllerState:
                 lock=self.lock,
                 abort=lambda: self._setup_thread is not worker,
             )
-            if not res.get("aborted"):
+            if res.get("aborted"):
+                self._restore_torque_limits(raw_bus)
+            else:
                 ronin_autotune_stiffness(bus, lock=self.lock)
                 with self.lock:
                     self.log("Đã đưa Follower 12V về Điểm Start / Gốc êm và khóa lực cân bằng!")
         except Exception as exc:
+            if isinstance(exc, MotionCancelled):
+                self._restore_torque_limits(raw_bus)
             with self.lock:
                 if self._setup_thread is worker:
                     self.log(f"Dừng về Điểm Start: {exc}", "error")
@@ -1232,10 +1629,13 @@ class ControllerState:
         """1-Button DJI Ronin-style Hardware Auto-Connect, Origin Reset, Stiffness Auto-Tune & Leader Sync!"""
         if sync_mode not in ("auto_1to1", "clutch"):
             sync_mode = "auto_1to1"
+        epoch = self._stop_epoch
         with self.lock:
+            self._check_epoch(epoch)
             self.stop_teleop("bắt đầu Auto-Reset & Đồng bộ 1 chạm")
             if self._setup_thread is not None:
                 raise RuntimeError("Cánh tay đang thực hiện quy trình chuyển động khác. Nhấn Esc nếu cần dừng.")
+            self._stop_ramp()
 
             if self.backend == "mock":
                 self.mock_pos["follower"] = dict(CANONICAL_ORIGIN_DEG)
@@ -1246,65 +1646,69 @@ class ControllerState:
                 return self.get_status()
 
             self.one_click_progress = "Pha 1/4: Đang quét USB, kiểm tra điện áp 12V/5V & khôi phục mốc từ tính…"
-            hw = self.discover_hardware()
-            if not hw["followers"]:
-                leaders_found = ", ".join(f"{x['device']} ({x['voltage_v']}V)" for x in hw["leaders"]) or "không có"
-                self.one_click_progress = ""
-                raise RuntimeError(
-                    f"Chưa thấy tay Follower nguồn 12V trên cổng USB (hiện thấy tay 5V: {leaders_found}). "
-                    "Hãy cắm cáp USB & bật nguồn 12V cho tay Follower rồi bấm lại nút này!"
-                )
-            if enable_teleop and not hw["leaders"]:
-                self.one_click_progress = ""
-                raise RuntimeError(
-                    "Đã thấy Follower 12V nhưng chưa thấy tay cầm Leader 5V. Hãy cắm cáp USB & nguồn 5V cho tay Leader!"
-                )
+            try:
+                hw = self.discover_hardware()
+                if not hw["followers"]:
+                    leaders_found = ", ".join(f"{x['device']} ({x['voltage_v']}V)" for x in hw["leaders"]) or "không có"
+                    raise RuntimeError(
+                        f"Chưa thấy tay Follower nguồn 12V trên cổng USB (hiện thấy tay 5V: {leaders_found}). "
+                        "Hãy cắm cáp USB & bật nguồn 12V cho tay Follower rồi bấm lại nút này!"
+                    )
+                if enable_teleop and not hw["leaders"]:
+                    raise RuntimeError(
+                        "Đã thấy Follower 12V nhưng chưa thấy tay cầm Leader 5V. Hãy cắm cáp USB & nguồn 5V cho tay Leader!"
+                    )
 
-            self.auto_connect(target_backend="feetech_raw", leader_port=leader_port)
-            fb = self.raw_buses.get("follower")
-            if fb is None or not self.connected["follower"]:
-                self.one_click_progress = ""
-                raise RuntimeError("Không mở được kết nối Serial tới tay Follower 12V.")
+                self.auto_connect(target_backend="feetech_raw", leader_port=leader_port)
+                fb = self.raw_buses.get("follower")
+                if fb is None or not self.connected["follower"]:
+                    raise RuntimeError("Không mở được kết nối Serial tới tay Follower 12V.")
+                self._require_healthy_raw(fb)
+                self._yield_to_estop()
 
-            # Ensure full 0..4095 single-turn window on Follower & Leader + reconcile magnet_zero
-            ensure_bus_unlocked_single_turn(fb)
-            fp = self.get_sp041_profile("follower", fb.port)
-            changed_cfg = False
-            if fp is not None and sync_profile_with_magnet_invariant(fb, fp, auto_recenter_follower=True):
-                changed_cfg = True
-
-            lb = self.raw_buses.get("leader")
-            lp = None
-            if lb is not None and self.connected["leader"]:
-                ensure_bus_unlocked_single_turn(lb)
-                lb.disable_all_torque()
-                lp = self.get_sp041_profile("leader", lb.port)
-                if lp is not None and sync_profile_with_magnet_invariant(lb, lp):
+                # Ensure full 0..4095 single-turn window on Follower & Leader + reconcile magnet_zero
+                ensure_bus_unlocked_single_turn(fb)
+                fp = self.get_sp041_profile("follower", fb.port)
+                changed_cfg = False
+                if fp is not None and sync_profile_with_magnet_invariant(fb, fp, auto_recenter_follower=True):
                     changed_cfg = True
-            if changed_cfg:
-                save_config(self.cfg)
 
-            # Determine target Origin pose (saved valid Start Pose or Canonical Upright Origin)
-            saved = (self.cfg.get("master_start_pose") or {}).get("degrees") or {}
-            lim = self.cfg["joint_limits_deg"]
-            valid_saved = bool(saved) and all(
-                j in saved and (lim[j][0] - 5 <= float(saved[j]) <= lim[j][1] + 5) for j in JOINT_NAMES
-            )
-            origin_deg = (
-                {j: max(lim[j][0], min(lim[j][1], float(saved[j]))) for j in JOINT_NAMES}
-                if valid_saved
-                else dict(CANONICAL_ORIGIN_DEG)
-            )
-            f_inv = {j: self.is_joint_inverted("follower", j) for j in JOINT_NAMES}
+                lb = self.raw_buses.get("leader")
+                lp = None
+                if lb is not None and self.connected["leader"]:
+                    ensure_bus_unlocked_single_turn(lb)
+                    lb.disable_all_torque()
+                    lp = self.get_sp041_profile("leader", lb.port)
+                    if lp is not None and sync_profile_with_magnet_invariant(lb, lp):
+                        changed_cfg = True
+                if changed_cfg:
+                    save_config(self.cfg)
 
-            worker = threading.Thread(
-                target=self._one_click_worker,
-                args=(fb, fp, origin_deg, f_inv, sync_mode, enable_teleop and lb is not None),
-                daemon=True,
-            )
-            self._setup_thread = worker
-            worker.start()
-            return self.get_status()
+                # Determine target Origin pose (saved valid Start Pose or Canonical Upright Origin)
+                saved = (self.cfg.get("master_start_pose") or {}).get("degrees") or {}
+                lim = self.cfg["joint_limits_deg"]
+                valid_saved = bool(saved) and all(
+                    j in saved and (lim[j][0] - 5 <= float(saved[j]) <= lim[j][1] + 5) for j in JOINT_NAMES
+                )
+                origin_deg = (
+                    {j: max(lim[j][0], min(lim[j][1], float(saved[j]))) for j in JOINT_NAMES}
+                    if valid_saved
+                    else dict(CANONICAL_ORIGIN_DEG)
+                )
+                f_inv = {j: self.is_joint_inverted("follower", j) for j in JOINT_NAMES}
+
+                worker = threading.Thread(
+                    target=self._one_click_worker,
+                    args=(fb, fp, origin_deg, f_inv, sync_mode, enable_teleop and lb is not None, epoch),
+                    daemon=True,
+                )
+                self._check_epoch(epoch)
+                self._setup_thread = worker
+                worker.start()
+                return self.get_status()
+            except Exception:
+                self.one_click_progress = ""
+                raise
 
     def _one_click_worker(
         self,
@@ -1314,8 +1718,10 @@ class ControllerState:
         f_inv: dict[str, bool],
         sync_mode: str,
         start_teleop_after: bool,
+        epoch: int,
     ) -> None:
         worker = threading.current_thread()
+        raw_bus, fb = fb, self._motion_bus(fb, epoch, worker)
 
         def set_prog(msg: str) -> None:
             self.one_click_progress = msg
@@ -1332,9 +1738,7 @@ class ControllerState:
                 progress=set_prog,
             )
             if res.get("aborted"):
-                with self.lock:
-                    self.log("Đã hủy Auto-Reset theo lệnh Dừng khẩn cấp (E-STOP).", "warn")
-                return
+                raise MotionCancelled("Đã hủy Auto-Reset.")
 
             # Auto-calibrate Follower gripper bounds once per hardware serial if not yet recorded!
             f_sn = self._port_serial(fb.port)
@@ -1359,12 +1763,16 @@ class ControllerState:
                 self._setup_thread = None
                 if start_teleop_after and self.connected.get("leader"):
                     set_prog("Pha 4/4: Đang khóa đồng bộ mượt với tay Leader 5V…")
-                    self.set_teleop(True, sync_mode=sync_mode)
+                    self.set_teleop(True, sync_mode=sync_mode, epoch=epoch)
                     self.log(
                         f"⚡ Auto-Reset & Ronin Auto-Tune hoàn tất ({res['duration_s']}s) — Đã đồng bộ sẵn sàng điều khiển!"
                     )
                 else:
                     self.log(f"⚡ Auto-Reset & Ronin Auto-Tune hoàn tất ({res['duration_s']}s) — Đã giữ cứng tại Vị trí Gốc.")
+        except MotionCancelled:
+            self._restore_torque_limits(raw_bus)
+            with self.lock:
+                self.log("Đã hủy Auto-Reset theo lệnh Dừng khẩn cấp (E-STOP).", "warn")
         except Exception as exc:
             with self.lock:
                 self.log(f"Auto-Reset dừng an toàn: {exc}", "error")
@@ -1375,7 +1783,9 @@ class ControllerState:
                     self._setup_thread = None
 
     def boundary_sync(self, action: str, rebase: bool = False) -> dict[str, Any]:
+        epoch = self._stop_epoch
         with self.lock:
+            self._check_epoch(epoch)
             if action not in ("plan", "run"):
                 raise ValueError("Thao tác đồng bộ biên không hợp lệ.")
             if self.backend not in ("feetech_raw", "observe"):
@@ -1391,13 +1801,15 @@ class ControllerState:
             directions = (self.cfg.get("boundary_sync") or {}).get("directions")
             if action == "plan":
                 return plan_boundary_sync(bus, directions, previous)
+            self._require_healthy_raw(bus)
+            self._stop_ramp()
             serial_number = next(
                 (p.serial_number for p in serial.tools.list_ports.comports() if p.device == bus.port), None
             )
             self.boundary_last = None
             self.boundary_progress = "Đang chuẩn bị tìm biên…"
             worker = threading.Thread(
-                target=self._boundary_worker, args=(bus, directions, previous, serial_number, rebase), daemon=True
+                target=self._boundary_worker, args=(bus, directions, previous, serial_number, rebase, epoch), daemon=True
             )
             self._setup_thread = worker
             worker.start()
@@ -1406,9 +1818,10 @@ class ControllerState:
 
     def _boundary_worker(
         self, bus: FeetechRawBus, directions: dict[str, int] | None, previous: dict[str, Any] | None,
-        serial_number: str | None, rebase: bool,
+        serial_number: str | None, rebase: bool, epoch: int,
     ) -> None:
         worker = threading.current_thread()
+        raw_bus, bus = bus, self._motion_bus(bus, epoch, worker)
 
         def progress(text: str) -> None:
             self.boundary_progress = text
@@ -1433,6 +1846,8 @@ class ControllerState:
                         note = " Giữ nguyên mốc biên cũ."
                     self.log(f"Đồng bộ về biên xong: {result['overall'].upper()}.{note}")
         except Exception as exc:
+            if isinstance(exc, MotionCancelled):
+                self._restore_torque_limits(raw_bus)
             with self.lock:
                 self.log(f"Đồng bộ về biên dừng: {exc}", "error")
         finally:
@@ -1441,28 +1856,85 @@ class ControllerState:
                 if self._setup_thread is worker:
                     self._setup_thread = None
 
+    @staticmethod
+    def _raw_torque_off(bus: FeetechRawBus) -> bool:
+        """The broadcast has no reply, so read torque back and retry per servo. True = all 6 confirmed off."""
+        for _ in range(3):
+            try:
+                bus.disable_all_torque()
+                pending = [sid for sid in range(1, 7) if bus.read_torque_enabled(sid) is not False]
+                for sid in pending:
+                    bus.set_torque(sid, False)
+                if not pending:
+                    return True
+            except Exception:
+                continue
+        return False
+
     def emergency_stop(self) -> dict[str, Any]:
+        # Phase 1, WITHOUT self.lock: autotest / gripper probing hold that lock for many seconds
+        self._estop_pending = self._estop_waiting = True
+        self._stop_epoch += 1  # Before taking the gate, so a busy worker cannot keep re-taking it
+        self._estop_latched = True
+        self._ramp_thread = None
+        with self._motion_gate:
+            pass  # Wait out the one packet that may be in flight
+        was_teleop = self.teleop_active
+        self.teleop_active = False
+        self._setup_thread = None
+        buses = [*list(self.raw_buses.values()), *(e["bus"] for e in list(self.sse_buses.values())), self._temp_bus]
+        for bus in buses:
+            if bus is None:
+                continue
+            try:
+                bus.disable_all_torque()
+            except Exception:
+                pass
+        self._estop_pending = False
+
+        # Phase 2: running motions now abort at their next packet and give the lock back
         with self.lock:
+            self._estop_waiting = False
+            if was_teleop:
+                self.log("Da tat Teleop (E-STOP).")
             self.stop_teleop("E-STOP")
             self._setup_thread = None
+            self._stop_ramp()
             self._close_calib_session()
-            if self.backend == "observe":
-                return self.get_status()
-            for dev in self.lerobot_devs.values():
+            failed: list[str] = []
+            for role, dev in self.lerobot_devs.items():
                 try:
-                    dev.bus.disable_torque()
+                    dev.bus.disable_torque(num_retry=3)
                 except Exception:
-                    pass
-            for bus in self.raw_buses.values():
+                    failed.append(role.upper())
+            for role, bus in self.raw_buses.items():
+                if not self._raw_torque_off(bus):
+                    failed.append(f"{role.upper()} ({bus.port})")
+            for entry in self.sse_buses.values():
+                self._raw_torque_off(entry["bus"])
+            left_port, self._left_follower_port = self._left_follower_port, None
+            if left_port and "follower" not in self.raw_buses and left_port.upper() not in self.sse_buses:
+                left_bus = FeetechRawBus(left_port)
                 try:
-                    bus.disable_all_torque()
-                except Exception:
-                    pass
+                    left_bus.connect()
+                    released = self._raw_torque_off(left_bus)
+                except OSError:
+                    released = False
+                finally:
+                    left_bus.disconnect()
+                if not released:
+                    failed.append(f"FOLLOWER ({left_port}, đã ngắt kết nối trước đó)")
+            if failed:
+                raise RuntimeError(
+                    f"E-STOP: CHƯA xác nhận được đã nhả lực {', '.join(failed)} — hãy NGẮT NGUỒN cánh tay ngay!"
+                )
             self.log("EMERGENCY STOP: Da dung Teleop va nha torque tat ca dong co!", "error")
             return self.get_status()
 
     def _auto_find_hardware_port(self, role: str) -> str:
         """Finds the actual plugged-in USB COM port matching Follower (12V) or Leader (5V)."""
+        if self.calib_session and self.calib_session["role"] == role:
+            raise RuntimeError("Tay này đang hiệu chuẩn. Hãy lưu hoặc hủy hiệu chuẩn trước.")
         busy_ports = {b.port.upper() for b in self.raw_buses.values()}
         candidates = [p["device"] for p in scan_usb_ports()["usb_ports"] if p["device"].upper() not in busy_ports]
         # Prefer configured port first if present
@@ -1472,28 +1944,34 @@ class ControllerState:
             candidates.insert(0, cfg_port)
 
         for dev in candidates:
-            probe = FeetechRawBus(dev, timeout=0.035)
-            try:
-                probe.connect()
-                st = probe.read_servo_state(1)
-                if not st:
-                    continue
-                v = float(st["voltage_v"])
-                if role == "follower" and v >= 9.0:
-                    return dev
-                if role == "leader" and 3.5 <= v < 8.0:
-                    return dev
-            except OSError:
-                continue
-            finally:
-                probe.disconnect()
+            if self._probe_role(dev) == role:
+                return dev
 
         label = "Follower (nguồn 12V)" if role == "follower" else "Leader (nguồn 5V)"
         raise RuntimeError(f"Không tìm thấy cánh tay {label} nào đang cắm thực tế trên cổng USB!")
 
+    def _run_gimbal_check(self, bus: FeetechRawBus, epoch: int, active: bool, unlock: bool) -> dict[str, Any]:
+        if active:
+            try:
+                self._require_healthy_raw(bus)
+            except RuntimeError as exc:
+                self.log(f"Chỉ kiểm tra tĩnh, bỏ qua nhích khớp: {exc}", "warn")
+                active = False
+        try:
+            return run_gimbal_check_on_bus(
+                self._motion_bus(bus, epoch),
+                active_sweep=active,
+                unlock_clamped_eeprom=unlock,
+            )
+        except MotionCancelled:
+            self._restore_torque_limits(bus)
+            raise
+
     def run_autotest(self, side: str = "follower", active_sweep: bool = True, unlock_eeprom: bool = False) -> dict[str, Any]:
         role = self._norm_role(side)
+        epoch = self._stop_epoch
         with self.lock:
+            self._check_epoch(epoch)
             if self.backend == "mock":
                 raise RuntimeError("Môi trường Mô phỏng không cần kiểm tra khớp. Chỉ kiểm tra khi ở chế độ Thực tế!")
             if self.teleop_active or self._setup_thread is not None:
@@ -1501,6 +1979,7 @@ class ControllerState:
             if self.backend == "lerobot" and self.connected.get(role):
                 raise RuntimeError("Đang giữ cổng bằng LeRobot SDK — hãy chuyển sang 'Serial trực tiếp' để kiểm tra thanh ghi 6 khớp.")
 
+            self._stop_ramp()
             allow_active = bool(active_sweep and self.backend == "feetech_raw" and role == "follower")
             allow_unlock = bool(unlock_eeprom and self.backend in ("feetech_raw", "observe"))
 
@@ -1513,18 +1992,24 @@ class ControllerState:
                         raise RuntimeError(f"Cổng {bus.port} đang có điện áp {v1}V (tay 5V), không phải Follower 12V!")
                     if role == "leader" and v1 >= 9.0:
                         raise RuntimeError(f"Cổng {bus.port} đang có điện áp {v1}V (tay 12V), không phải Leader 5V!")
-                res = run_gimbal_check_on_bus(
-                    bus,
-                    active_sweep=allow_active,
-                    unlock_clamped_eeprom=allow_unlock,
-                )
+                res = self._run_gimbal_check(bus, epoch, allow_active, allow_unlock)
             else:
                 real_port = self._auto_find_hardware_port(role)
-                res = run_gimbal_check_port(
-                    real_port,
-                    active_sweep=allow_active,
-                    unlock_clamped_eeprom=allow_unlock,
-                )
+                self._release_sse_port(real_port)
+                bus = FeetechRawBus(real_port)
+                bus.connect()
+                self._temp_bus = bus  # E-STOP must reach this port too
+                try:
+                    was_off = [sid for sid in range(1, 7) if bus.read_torque_enabled(sid) is False]
+                    try:
+                        res = self._run_gimbal_check(bus, epoch, allow_active, allow_unlock)
+                    finally:
+                        # The port closes now: do not leave servos energised that E-STOP can no longer reach
+                        for sid in was_off if epoch == self._stop_epoch else range(1, 7):
+                            bus.set_torque(sid, False)
+                finally:
+                    self._temp_bus = None
+                    bus.disconnect()
             ok_cnt = sum(1 for j in res["joints"] if j.get("grade") == "pass")
             self.autotest_summary[role] = {
                 "port": res["port"],
@@ -1547,6 +2032,7 @@ class ControllerState:
             calib_port = (self.calib_session or {}).get("port", "").upper()
             items: list[dict[str, Any]] = []
             for p in usb_ports:
+                self._yield_to_estop()
                 dev_name = p["device"]
                 key = dev_name.upper()
                 voltage_v: float | None = None
@@ -1579,7 +2065,7 @@ class ControllerState:
                     probe = FeetechRawBus(dev_name, timeout=0.035)
                     try:
                         probe.connect()
-                        st = probe.read_servo_state(1)
+                        st = self._read_j1(probe)
                         if st:
                             voltage_v = float(st["voltage_v"])
                             detected_role = self._role_from_voltage(voltage_v)
@@ -1610,6 +2096,7 @@ class ControllerState:
         leader_port: str | None = None,
     ) -> dict[str, Any]:
         """One-click real-hardware setup: detects 12V Follower & 5V Leader, saves ports, and connects."""
+        follower_port, leader_port = _port_name(follower_port), _port_name(leader_port)
         with self.lock:
             backend = target_backend or (self.backend if self.backend in ("feetech_raw", "lerobot") else "feetech_raw")
             if backend not in ("feetech_raw", "lerobot", "observe"):
@@ -1655,6 +2142,8 @@ class ControllerState:
                     continue
                 try:
                     self.connect_arm(role)
+                except MotionCancelled:
+                    raise
                 except Exception as exc:
                     errors.append(f"{role.upper()} ({port_val}): {exc}")
             if errors and not any(self.connected.values()):
@@ -1737,6 +2226,7 @@ class ControllerState:
             if action == "start":
                 role = self._norm_role(side)
                 self.stop_teleop("bắt đầu hiệu chuẩn")
+                self._stop_ramp()
                 if self._setup_thread is not None:
                     raise RuntimeError("Hãy chờ cánh tay dừng chuyển động trước khi hiệu chuẩn.")
                 self._close_calib_session()
@@ -1763,6 +2253,7 @@ class ControllerState:
                         self.raw_buses.pop(r_key, None)
                         self.connected[r_key] = False
 
+                self._release_sse_port(target_port)
                 # Verify live voltage before opening calibration bus
                 probe = FeetechRawBus(target_port, timeout=0.04)
                 probe.connect()
@@ -1792,16 +2283,24 @@ class ControllerState:
                         "gripper": Motor(6, "sts3215", MotorNormMode.RANGE_0_100),
                     },
                 )
-                bus.connect()
-                bus.disable_torque()
-                bus.configure_motors()
-                bus.set_operating_mode("position")
-                if role == "follower":
-                    bus.write("Max_Torque_Limit", "gripper", 500)
-                    bus.write("Protection_Current", "gripper", 250)
-                    bus.write("Overload_Torque", "gripper", 25)
-                bus.reset_calibration()
-                pos = bus.sync_read("Present_Position", normalize=False, num_retry=3)
+                try:
+                    bus.connect()
+                    bus.disable_torque()
+                    bus.configure_motors()
+                    bus.set_operating_mode("position")
+                    if role == "follower":
+                        bus.write("Max_Torque_Limit", "gripper", 500)
+                        bus.write("Protection_Current", "gripper", 250)
+                        bus.write("Overload_Torque", "gripper", 25)
+                    bus.reset_calibration()
+                    pos = bus.sync_read("Present_Position", normalize=False, num_retry=3)
+                except Exception:
+                    # Otherwise the COM port stays locked until the server restarts
+                    try:
+                        bus.disconnect(disable_torque=True)
+                    except Exception:
+                        pass
+                    raise
                 arm_id = self.cfg["pair"][role]["id"]
                 self.calib_session = {
                     "role": role,
@@ -1978,6 +2477,9 @@ class ControllerState:
                 "usb_serial_number": sn,
                 "synced_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             }
+            # Old magnet marks would pull `zero` back to the previous Sync at the next connect
+            record.pop("magnet_zero", None)
+            record.pop("recorded_offsets", None)
             profiles[p_key] = record
             if sn:
                 profiles[f"sn:{sn}"] = record
@@ -1998,6 +2500,12 @@ class ControllerState:
         side: str = "follower",
     ) -> dict[str, Any]:
         """Moves arm using exact SO-101 analytic Inverse Kinematics (`stage.mjs` `reach()`)."""
+        for name, value in (
+            ("forward_m", forward_m), ("lateral_m", lateral_m), ("z_tip_m", z_tip_m),
+            ("roll_deg", roll_deg), ("gripper_deg", gripper_deg),
+        ):
+            if value is not None or name in ("forward_m", "lateral_m", "roll_deg"):
+                _finite(value if value is not None else math.nan, name)
         targets = solve_so101_ik_meters(
             forward_m=float(forward_m),
             lateral_m=float(lateral_m),
@@ -2061,7 +2569,7 @@ class ControllerState:
                     continue
                 inv = self.is_joint_inverted(role, j)
                 raw_v = float(pos[j])
-                val_v = self._invert_value(j, raw_v, lerobot_norm=True) if inv else round(raw_v, 2)
+                val_v = self._invert_value(j, raw_v, lerobot_norm=True) if self._lerobot_inverted(dev, role, j) else round(raw_v, 2)
                 out_lr[j] = {"id": idx, "inverted": inv, "position_deg": val_v}
             return out_lr
         if self.backend in ("feetech_raw", "observe"):
@@ -2072,6 +2580,8 @@ class ControllerState:
             out = {}
             try:
                 for idx, j in enumerate(JOINT_NAMES, start=1):
+                    if self._estop_pending:
+                        time.sleep(0.01)
                     st = bus.read_servo_state(idx)
                     if st:
                         j_idx = idx - 1
@@ -2166,6 +2676,8 @@ class ControllerState:
                 },
                 "calib_active": self.calib_session is not None,
                 "teleop_sync_mode": self.teleop_sync_mode,
+                "estop_latched": self._estop_latched and self.backend != "mock",
+                "move_active": bool(self._ramp),
                 "one_click_progress": self.one_click_progress,
                 "ronin_last_report": self.ronin_last_report,
                 "setup_pose_active": self._setup_thread is not None,
@@ -2187,7 +2699,35 @@ STATE = ControllerState()
 CAMERA_LOCK = threading.Lock()
 
 
+def _flag(body: dict[str, Any], key: str, default: bool) -> bool:
+    """bool("false") is True: accept only real JSON booleans for switches that move the arm."""
+    value = body.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ValueError(f"'{key}' phải là true hoặc false.")
+    return value
+
+
+def _static_file(root: Path, rel: str) -> Path | None:
+    # A leading "/", a backslash or a drive would replace `root` (and "//host/share" would even open SMB)
+    if rel.startswith("/") or "\\" in rel or ":" in rel or "\0" in rel:
+        return None
+    root = root.resolve()
+    target = (root / rel).resolve()
+    return target if root in target.parents and target.is_file() else None
+
+
+class StudioServer(ThreadingHTTPServer):
+    """On Windows SO_REUSEADDR lets two Studio servers share one port, so E-STOP could reach the wrong one."""
+
+    allow_reuse_address = sys.platform != "win32"
+    request_queue_size = 128  # The default 5 makes Windows refuse connections, E-STOP included, when the PC is busy
+
+
 class Handler(BaseHTTPRequestHandler):
+    timeout = 30  # A client that never sends its body must not hold a thread forever
+
     def log_message(self, format: str, *args: Any) -> None:
         return
 
@@ -2201,11 +2741,37 @@ class Handler(BaseHTTPRequestHandler):
 
     def _read_body(self) -> dict[str, Any]:
         ln = int(self.headers.get("Content-Length", "0"))
-        if ln <= 0:
+        if not 0 <= ln <= MAX_BODY_BYTES:
+            raise ValueError("Content-Length không hợp lệ.")
+        if ln == 0:
             return {}
-        return json.loads(self.rfile.read(ln).decode("utf-8"))
+        body = json.loads(self.rfile.read(ln).decode("utf-8"))
+        if not isinstance(body, dict):
+            raise ValueError("Nội dung gửi lên phải là một đối tượng JSON.")
+        return body
+
+    def _is_foreign(self) -> bool:
+        """Another web page (or a DNS-rebound host) must not be able to drive the arm through localhost."""
+        host = self.headers.get("Host", "")
+        if host and urlparse(f"//{host}").hostname not in ("127.0.0.1", "localhost", "::1"):
+            return True
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != f"http://{host}":
+            return True
+        return self.headers.get("Sec-Fetch-Site") == "cross-site" and self.headers.get("Sec-Fetch-Mode") != "navigate"
 
     def do_GET(self) -> None:
+        try:
+            if self._is_foreign():
+                self._send_json({"error": "Yêu cầu từ trang web khác bị từ chối."}, 403)
+                return
+            self._handle_get()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except Exception as e:
+            self._send_json({"error": str(e)}, 500)
+
+    def _handle_get(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path in ("/", "/index.html"):
             html = UI_HTML_PATH.read_bytes()
@@ -2223,9 +2789,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/fishing/" or parsed.path.startswith("/fishing/"):
             rel = parsed.path[len("/fishing/") :] or "index.html"
-            fish_root = (STATIC_DIR / "fishing").resolve()
-            target = (fish_root / rel).resolve()
-            if (target != fish_root and fish_root not in target.parents) or not target.is_file():
+            target = _static_file(STATIC_DIR / "fishing", rel)
+            if target is None:
                 self._send_json({"error": "Not found"}, 404)
                 return
             data = target.read_bytes()
@@ -2243,9 +2808,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/sort-duo/" or parsed.path.startswith("/sort-duo/"):
             rel = parsed.path[len("/sort-duo/") :] or "index.html"
-            sd_root = (STATIC_DIR / "sort_duo").resolve()
-            target = (sd_root / rel).resolve()
-            if (target != sd_root and sd_root not in target.parents) or not target.is_file():
+            target = _static_file(STATIC_DIR / "sort_duo", rel)
+            if target is None:
                 self._send_json({"error": "Not found"}, 404)
                 return
             data = target.read_bytes()
@@ -2305,8 +2869,8 @@ class Handler(BaseHTTPRequestHandler):
                     STATE.release_sse_bus(port_name, shared)
             return
         if parsed.path.startswith("/static/"):
-            target = (STATIC_DIR / parsed.path[len("/static/") :]).resolve()
-            if STATIC_DIR not in target.parents or not target.is_file():
+            target = _static_file(STATIC_DIR, parsed.path[len("/static/") :])
+            if target is None:
                 self._send_json({"error": "Not found"}, 404)
                 return
             data = target.read_bytes()
@@ -2367,34 +2931,42 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json({"error": "Not found"}, 404)
 
     def do_POST(self) -> None:
+        epoch = STATE._stop_epoch
         try:
+            if self._is_foreign():
+                self._send_json({"error": "Yêu cầu từ trang web khác bị từ chối."}, 403)
+                return
+            if self.path == "/api/estop":  # Before the body is parsed: a bad body must not block E-STOP
+                self._send_json(STATE.emergency_stop())
+                return
             body = self._read_body()
             if self.path == "/api/backend":
                 self._send_json(STATE.set_backend(body.get("backend", "mock")))
             elif self.path == "/api/connect":
-                self._send_json(STATE.connect_arm(body["side"]))
+                res = STATE.connect_arm(body["side"])
+                if STATE._norm_role(body["side"]) == "follower":
+                    res = STATE.acknowledge_estop(epoch, res)
+                self._send_json(res)
+            elif self.path == "/api/estop_reset":
+                self._send_json(STATE.acknowledge_estop(epoch))
             elif self.path == "/api/move":
                 self._send_json(STATE.move_joints(body["side"], body["targets"]))
             elif self.path == "/api/pose":
                 pose = STATE.cfg["safe_poses"][body["pose"]]
                 self._send_json(STATE.move_joints(body.get("side", "follower"), pose))
             elif self.path == "/api/setup_pose":
-                self._send_json(STATE.setup_pose(body["action"]))
+                self._send_json(STATE.acknowledge_estop(epoch, STATE.setup_pose(body["action"])))
             elif self.path == "/api/teleop":
-                self._send_json(
-                    STATE.set_teleop(
-                        bool(body.get("enabled", False)),
-                        sync_mode=body.get("sync_mode"),
-                    )
-                )
+                enabled = _flag(body, "enabled", False)
+                res = STATE.set_teleop(enabled, sync_mode=body.get("sync_mode"))
+                self._send_json(STATE.acknowledge_estop(epoch, res) if enabled else res)
             elif self.path == "/api/one_click_ready":
-                self._send_json(
-                    STATE.one_click_reset_and_sync(
-                        leader_port=body.get("leader_port"),
-                        sync_mode=body.get("sync_mode", "auto_1to1"),
-                        enable_teleop=bool(body.get("enable_teleop", True)),
-                    )
+                res = STATE.one_click_reset_and_sync(
+                    leader_port=body.get("leader_port"),
+                    sync_mode=body.get("sync_mode", "auto_1to1"),
+                    enable_teleop=_flag(body, "enable_teleop", True),
                 )
+                self._send_json(STATE.acknowledge_estop(epoch, res))
             elif self.path == "/api/reclutch":
                 self._send_json(STATE.reclutch_leader())
             elif self.path == "/api/calibrate_gripper":
@@ -2404,8 +2976,6 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(enabled, bool) or not isinstance(hardware, bool):
                     raise ValueError("'enabled' and 'hardware' must be booleans.")
                 self._send_json(STATE.set_teleop(enabled, expected_backend="lerobot" if hardware else "mock"))
-            elif self.path == "/api/estop":
-                self._send_json(STATE.emergency_stop())
             elif self.path == "/api/ping":
                 self._send_json(STATE.ping_raw(body["side"]))
             elif self.path == "/api/invert":
@@ -2425,13 +2995,12 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 )
             elif self.path == "/api/auto_connect":
-                self._send_json(
-                    STATE.auto_connect(
-                        target_backend=body.get("backend"),
-                        follower_port=body.get("follower_port"),
-                        leader_port=body.get("leader_port"),
-                    )
+                res = STATE.auto_connect(
+                    target_backend=body.get("backend"),
+                    follower_port=body.get("follower_port"),
+                    leader_port=body.get("leader_port"),
                 )
+                self._send_json(STATE.acknowledge_estop(epoch, res) if res["connected"]["follower"] else res)
             elif self.path == "/api/calibrate":
                 self._send_json(
                     STATE.calibrate_wizard(
@@ -2467,26 +3036,34 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 )
             elif self.path == "/api/boundary_sync":
-                self._send_json(STATE.boundary_sync(body.get("action", "plan"), bool(body.get("rebase", False))))
+                self._send_json(STATE.boundary_sync(body.get("action", "plan"), _flag(body, "rebase", False)))
             elif self.path == "/api/autotest":
                 self._send_json(
                     STATE.run_autotest(
                         side=body.get("side", "follower"),
-                        active_sweep=bool(body.get("active_sweep", True)),
-                        unlock_eeprom=bool(body.get("unlock_eeprom", False)),
+                        active_sweep=_flag(body, "active_sweep", True),
+                        unlock_eeprom=_flag(body, "unlock_eeprom", False),
                     )
                 )
             elif self.path == "/api/config":
-                f_port = body.get("follower_port") or body.get("left_port", "")
-                l_port = body.get("leader_port") or body.get("right_port", "")
-                STATE.cfg["pair"]["follower"]["port"] = f_port
-                STATE.cfg["pair"]["leader"]["port"] = l_port
-                STATE.cfg["arms"]["follower"]["port"] = f_port
-                save_config(STATE.cfg)
+                f_port = _port_name(body.get("follower_port") or body.get("left_port"))
+                l_port = _port_name(body.get("leader_port") or body.get("right_port"))
+                if f_port and l_port and f_port.upper() == l_port.upper():
+                    raise ValueError("Follower và Leader không thể dùng chung một cổng COM.")
+                with STATE.lock:
+                    pair = STATE.cfg["pair"]
+                    # A field left out keeps the saved port
+                    f_port, l_port = f_port or pair["follower"]["port"], l_port or pair["leader"]["port"]
+                    pair["follower"]["port"] = f_port
+                    pair["leader"]["port"] = l_port
+                    STATE.cfg["arms"]["follower"]["port"] = f_port
+                    save_config(STATE.cfg)
                 STATE.log(f"Da luu cong COM: Follower(12V)={f_port}, Leader(5V)={l_port}.")
                 self._send_json(STATE.get_status())
             else:
                 self._send_json({"error": "Not found"}, 404)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as e:
+            STATE.log(f"Trình duyệt ngắt kết nối giữa chừng: {e}", "warn")
         except Exception as e:
             STATE.log(str(e), "error")
             self._send_json({"error": str(e)}, 400)
@@ -2494,7 +3071,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8787
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    try:
+        server = StudioServer(("127.0.0.1", port), Handler)
+    except OSError as e:
+        sys.exit(f"[SO-ARM101 Pro UI] Cong {port} dang duoc mot server khac dung. Hay tat server cu truoc. ({e})")
     print(f"[SO-ARM101 Pro UI] Running at http://127.0.0.1:{port} (Ctrl+C to stop)")
     try:
         server.serve_forever()

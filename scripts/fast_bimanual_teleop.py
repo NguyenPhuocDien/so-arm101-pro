@@ -7,7 +7,8 @@ Improvements over upstream `lerobot-teleoperate` (v0.7.2):
    teleoperating (cuts bus traffic 2x-3x).
 3. Safe soft-start ramp: reads each Follower's current position ONCE at startup
    and smoothly interpolates to the Leader pose over `--soft_start_s` seconds
-   so the 12V Follower never violently snaps on launch.
+   so the 12V Follower never violently snaps on launch. The ramp is stretched when the
+   two arms are far apart (90 deg/s average), and `--max_step_deg` limits every later tick.
 4. Optional EMA smoothing (`--alpha`, default 0.7) to suppress hand tremor /
    12-bit encoder jitter without perceptible lag (`1.0` = raw pass-through).
 5. High-resolution Windows timer (`winmm.timeBeginPeriod(1)`) + hybrid
@@ -102,10 +103,21 @@ def make_pair(
     return name, follower, leader
 
 
+MAX_RAMP_SPEED = 90.0  # deg/s on average, same as scripts/lock_start_pose.py
+
+
+def limit_step(prev: float, target: float, max_step: float) -> float:
+    """Move from prev towards target by at most max_step (0 = no limit)."""
+    if max_step <= 0.0:
+        return target
+    return prev + max(-max_step, min(max_step, target - prev))
+
+
 def soft_start_ramp(
     pairs: list[tuple[str, SOFollower, SOLeader]],
     duration_s: float,
     hz: float = 60.0,
+    max_speed: float = 0.0,
 ) -> dict[str, dict[str, float]]:
     """Moves each Follower smoothly from its current pose to the Leader's pose."""
     starts: dict[str, dict[str, float]] = {}
@@ -113,25 +125,30 @@ def soft_start_ramp(
         obs = follower.get_observation()
         starts[name] = {k: float(v) for k, v in obs.items() if k.endswith(".pos")}
 
-    if duration_s <= 0:
-        return starts
+    # Even with --soft_start_s 0 the ramp lasts long enough for the distance between the two arms
+    dist = 0.0
+    for name, _, leader in pairs:
+        dist = max([dist, *(abs(v - starts[name].get(k, v)) for k, v in leader.get_action().items())])
+    duration_s = max(duration_s, dist / MAX_RAMP_SPEED, 1.0 / hz)
 
     print(f"[Soft-Start] Dang dua Follower bam muot theo Leader trong {duration_s:.1f}s...")
     t0 = time.perf_counter()
     period = 1.0 / hz
     step = 0
+    last_cmd = starts
     while True:
         elapsed = time.perf_counter() - t0
         ratio = min(1.0, elapsed / duration_s)
         # Smoothstep curve for gentle acceleration and deceleration
         s = ratio * ratio * (3.0 - 2.0 * ratio)
-        last_cmd: dict[str, dict[str, float]] = {}
         for name, follower, leader in pairs:
             target = leader.get_action()
-            start = starts[name]
+            start, last = starts[name], last_cmd[name]
             blended = {k: start.get(k, target[k]) + s * (target[k] - start.get(k, target[k])) for k in target}
+            # The leader may be moved during the ramp: keep the same speed limit as the main loop
+            blended = {k: limit_step(last.get(k, v), v, max_speed / hz) for k, v in blended.items()}
             follower.send_action(blended)
-            last_cmd[name] = blended
+            last_cmd = {**last_cmd, name: blended}
         if ratio >= 1.0:
             print("[Soft-Start] Hoan tat. Bat dau dieu khien truc tiep!")
             return last_cmd
@@ -152,8 +169,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--leader_id", type=str, default="so101_leader")
     p.add_argument("--fps", type=float, default=100.0, help="Target control loop frequency (Hz)")
     p.add_argument("--alpha", type=float, default=0.7, help="EMA smoothing (0<alpha<=1; 1.0=raw)")
-    p.add_argument("--max_step_deg", type=float, default=0.0, help="Optional slew limit deg/tick (0=off)")
-    p.add_argument("--soft_start_s", type=float, default=1.5, help="Smooth ramp duration on start (s)")
+    p.add_argument("--max_step_deg", type=float, default=2.0, help="Slew limit deg/tick (2.0 = 200 deg/s at 100 Hz; 0=off)")
+    p.add_argument("--soft_start_s", type=float, default=1.5, help="Minimum ramp duration on start (s)")
     p.add_argument("--p", type=int, default=16, help="Follower STS3215 P coefficient")
     p.add_argument("--i", type=int, default=0, help="Follower STS3215 I coefficient")
     p.add_argument("--d", type=int, default=32, help="Follower STS3215 D coefficient")
@@ -203,6 +220,10 @@ def main() -> None:
     args = parse_args()
     if not (0.0 < args.alpha <= 1.0):
         raise SystemExit("--alpha phai nam trong (0, 1]")
+    if not args.fps > 0.0:
+        raise SystemExit("--fps phai lon hon 0")
+    if not args.max_step_deg >= 0.0:
+        raise SystemExit("--max_step_deg phai >= 0 (0 = tat gioi han)")
 
     specs = validate_ports(args)
     pairs = [
@@ -218,19 +239,15 @@ def main() -> None:
     print("  Nhan Ctrl+C de dung an toan.\n")
 
     # Connect sequentially (clear error messages if a port is missing/busy)
-    connected_leaders: list[SOLeader] = []
-    connected_followers: list[SOFollower] = []
     try:
         for name, follower, leader in pairs:
             print(f"Connecting {name} leader...")
             leader.connect()
-            connected_leaders.append(leader)
             print(f"Connecting {name} follower...")
             follower.connect()
-            connected_followers.append(follower)
 
         with WindowsHighResTimer(), ThreadPoolExecutor(max_workers=max(2, len(pairs) * 2)) as pool:
-            filtered = soft_start_ramp(pairs, args.soft_start_s)
+            filtered = soft_start_ramp(pairs, args.soft_start_s, max_speed=args.max_step_deg * args.fps)
 
             period = 1.0 / args.fps
             telemetry_period = 1.0 / max(0.5, args.telemetry_hz)
@@ -260,10 +277,7 @@ def main() -> None:
                     out: dict[str, float] = {}
                     for k, target in raw.items():
                         p_val = prev.get(k, target)
-                        smoothed = p_val + args.alpha * (target - p_val)
-                        delta = smoothed - p_val
-                        if args.max_step_deg > 0.0 and abs(delta) > args.max_step_deg:
-                            smoothed = p_val + (args.max_step_deg if delta > 0 else -args.max_step_deg)
+                        smoothed = limit_step(p_val, p_val + args.alpha * (target - p_val), args.max_step_deg)
                         max_delta = max(max_delta, abs(smoothed - p_val))
                         out[k] = smoothed
                     filtered[name] = out
@@ -308,14 +322,17 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\n[Stop] Da dung theo yeu cau (Ctrl+C).")
     finally:
-        for leader in connected_leaders:
+        # Theo is_connected: connect() loi giua chung van co the da bat torque
+        for _, _, leader in pairs:
             try:
-                leader.disconnect()
+                if leader.is_connected:
+                    leader.disconnect()
             except Exception as e:
                 print(f"Warn disconnect leader: {e}")
-        for follower in connected_followers:
+        for _, follower, _ in pairs:
             try:
-                follower.disconnect()
+                if follower.is_connected:
+                    follower.disconnect()
             except Exception as e:
                 print(f"Warn disconnect follower: {e}")
 

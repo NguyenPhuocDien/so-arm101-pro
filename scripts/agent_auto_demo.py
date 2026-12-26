@@ -1,13 +1,13 @@
-"""Closed-loop Autonomous Agent Routine for SO-ARM101 Pro (Follower COM11 + Wrist Camera).
+"""Closed-loop Autonomous Agent Routine for SO-ARM101 Pro (Follower 12V + Wrist Camera).
 
-Drives the live Studio UI backend (http://127.0.0.1:8787) at 40 Hz with smoothstep
+Drives the live Studio UI backend (http://127.0.0.1:8787) at ~35 Hz with smoothstep
 trajectories so:
 1. There is zero serial-port conflict with the open Studio UI,
 2. The user sees live motion & telemetry updating on the Studio UI,
 3. Pressing Esc / Emergency Stop on the Studio UI interrupts motion immediately!
 
 Safety guardrails for uncalibrated first run:
-- Asserts voltage is within 12V spec (10.8V - 13.2V) and temperature < 50 C.
+- Asserts voltage is within 12V spec (10.5V - 13.5V) and temperature < 55 C.
 - Keeps Shoulder Lift (J2) & Elbow Flex (J3) held safely above the desk (no downward dive).
 - Executes smooth relative scans on Base Pan (J1), Wrist Roll (J5), and Gripper (J6),
   capturing wrist-camera frames & checking load/current at each waypoint, then returns
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -45,6 +46,22 @@ def api_post(path: str, payload: dict) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def estop_events(st: dict) -> set[tuple[str, str]]:
+    return {(e["time"], e["message"]) for e in st.get("logs", []) if "EMERGENCY STOP" in e.get("message", "")}
+
+
+def post_move(targets: dict[str, float], seen_estops: set[tuple[str, str]]) -> dict:
+    """POST /api/move, but stop for good once E-STOP was pressed: a new goal turns the torque back on."""
+    try:
+        st = api_post("/api/move", {"side": "follower", "targets": targets})
+    except urllib.error.HTTPError as exc:  # Studio tu choi lenh (vd. vua E-STOP): bao ly do roi dung
+        raise SystemExit(f"[Studio] {json.loads(exc.read()).get('error', exc)}") from exc
+    if estop_events(st) - seen_estops:
+        api_post("/api/estop", {})
+        raise SystemExit("[E-STOP] Da nhan E-STOP tu Studio UI -> dung han chuong trinh, torque da nha.")
+    return st
+
+
 def ensure_live_follower() -> dict[str, dict]:
     st = api_get("/api/status")
     if st["backend"] != "feetech_raw":
@@ -60,7 +77,7 @@ def ensure_live_follower() -> dict[str, dict]:
     st = api_get("/api/status")
     arm = st["arms"]["follower"]
     if not arm:
-        raise RuntimeError("Khong doc duoc telemetry tu Follower COM11!")
+        raise RuntimeError("Khong doc duoc telemetry tu Follower!")
     for j, info in arm.items():
         v = info.get("voltage_v", 0.0)
         t = info.get("temperature_c", 0)
@@ -71,7 +88,7 @@ def ensure_live_follower() -> dict[str, dict]:
     return arm
 
 
-def smooth_move(start: dict[str, float], goal: dict[str, float], duration_s: float = 1.2, hz: int = 35) -> None:
+def smooth_move(start: dict[str, float], goal: dict[str, float], duration_s: float = 1.2, hz: int = 35, *, seen_estops: set) -> None:
     steps = max(2, int(duration_s * hz))
     dt = duration_s / steps
     t0 = time.perf_counter()
@@ -79,7 +96,7 @@ def smooth_move(start: dict[str, float], goal: dict[str, float], duration_s: flo
         u = i / steps
         s = u * u * (3.0 - 2.0 * u)  # smoothstep
         targets = {k: round(start[k] + s * (goal[k] - start[k]), 2) for k in goal}
-        api_post("/api/move", {"side": "follower", "targets": targets})
+        post_move(targets, seen_estops)
         rem = (t0 + i * dt) - time.perf_counter()
         if rem > 0:
             time.sleep(rem)
@@ -98,8 +115,9 @@ def grab_wrist_frame(cap: cv2.VideoCapture, tag: str) -> str:
 
 
 def main() -> None:
-    print("[Agent] 1. Kiem tra ket noi & an toan dien ap/nhiet do tren COM11...")
+    print("[Agent] 1. Kiem tra ket noi & an toan dien ap/nhiet do tren Follower...")
     arm0 = ensure_live_follower()
+    seen_estops = estop_events(api_get("/api/status"))
     base_pose = {j: float(arm0[j]["position_deg"]) for j in arm0}
     print("  Pose ban dau:", base_pose)
 
@@ -110,7 +128,7 @@ def main() -> None:
         wp_left["shoulder_pan"] = base_pose["shoulder_pan"] + 14.0
         wp_left["wrist_roll"] = base_pose["wrist_roll"] + 16.0
         wp_left["gripper"] = min(95.0, max(18.0, base_pose["gripper"] + 22.0))
-        smooth_move(base_pose, wp_left, duration_s=1.3)
+        smooth_move(base_pose, wp_left, duration_s=1.3, seen_estops=seen_estops)
         snap1 = grab_wrist_frame(cap, "step1_open_left")
         arm1 = api_get("/api/status")["arms"]["follower"]
         print(f"  -> Da toi TRAI: J1={arm1['shoulder_pan']['position_deg']} deg | Gripper={arm1['gripper']['position_deg']} deg | Cam={snap1}")
@@ -120,7 +138,7 @@ def main() -> None:
         wp_right["shoulder_pan"] = base_pose["shoulder_pan"] - 14.0
         wp_right["wrist_roll"] = base_pose["wrist_roll"] - 16.0
         wp_right["gripper"] = max(0.0, base_pose["gripper"])
-        smooth_move(wp_left, wp_right, duration_s=1.6)
+        smooth_move(wp_left, wp_right, duration_s=1.6, seen_estops=seen_estops)
         snap2 = grab_wrist_frame(cap, "step2_close_right")
         arm2 = api_get("/api/status")["arms"]["follower"]
         g_tel = arm2["gripper"]
@@ -130,7 +148,7 @@ def main() -> None:
         )
 
         print("[Agent] 4. Quay ve dung vi tri xuat phat ban dau...")
-        smooth_move(wp_right, base_pose, duration_s=1.3)
+        smooth_move(wp_right, base_pose, duration_s=1.3, seen_estops=seen_estops)
         arm_end = api_get("/api/status")["arms"]["follower"]
         print("  -> Hoan tat chu trinh tu dong an toan! Pose cuoi:", {j: arm_end[j]["position_deg"] for j in arm_end})
     finally:

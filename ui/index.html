@@ -181,6 +181,14 @@
             </select>
             <button type="button" class="dock-btn" id="arm3dReset">Đặt lại góc nhìn</button>
             <button type="button" class="dock-btn" id="arm3dSyncPreview" aria-pressed="false">Xem tư thế Sync</button>
+            <select id="labItem" aria-label="Vật cần gắp">
+              <option value="cube">Khối đỏ</option>
+              <option value="ball">Bi đỏ</option>
+              <option value="berry">Quả dâu</option>
+              <option value="block">Khối xanh</option>
+            </select>
+            <button type="button" class="dock-btn" data-act="labPick">Gắp vào hộp</button>
+            <button type="button" class="dock-btn" data-act="labReset">Xếp lại đồ</button>
             <button type="button" class="dock-btn" id="arm3dZero" hidden>Đặt mốc 3D</button>
             <span id="arm3dObserved" aria-live="polite" hidden></span>
           </div>

@@ -101,6 +101,51 @@ function dropTargets() {
   targets.leader = {};
 }
 
+/* ---------------- Gắp đồ trong phòng lab ảo (chỉ chế độ Mô phỏng) ---------------- */
+let labBusy = false;
+async function labPick() {
+  const lab = arm3dView.lab();
+  if (!lab) throw new Error("Mô hình 3D chưa nạp xong.");
+  if (S.backend !== "mock") throw new Error("Tự gắp chỉ chạy ở chế độ Mô phỏng.");
+  if (labBusy) return;
+  const item = lab.world.items.find(i => i.id === $("#labItem").value);
+  const at = item.mesh.position, bin = lab.world.bin, limits = S.config.joint_limits_deg;
+  const plan = [[at.x, at.y, at.z + 0.07], [at.x, at.y, at.z], [bin.x, bin.y, 0.11], [bin.x, bin.y, 0.05]]
+    .map(point => lab.solve(point, limits));
+  if (plan.some(pose => !pose)) throw new Error(`${item.label} nằm ngoài tầm với của tay.`);
+  const [above, grab, overBin, inBin] = plan;
+  const bounds = S.config.gripper_bounds?.follower;
+  const [lo, hi] = bounds && Number.isFinite(bounds.closed_deg) ? [bounds.closed_deg, bounds.open_deg] : limits.gripper;
+  const jaw = percent => Math.round((lo + (hi - lo) * percent / 100) * 10) / 10;
+  const roll = S.arms.follower.wrist_roll.position_deg;
+  const pose = (angles, grip) => ({ shoulder_pan: angles[0], shoulder_lift: angles[1], elbow_flex: angles[2], wrist_flex: angles[3], wrist_roll: roll, gripper: jaw(grip) });
+  const seq = estopSeq;
+  const glide = async (goal, ms) => {
+    const from = Object.fromEntries(Object.keys(goal).map(j => [j, S.arms.follower[j].position_deg]));
+    for (let i = 1, steps = Math.ceil(ms / 60); i <= steps; i++) {
+      assertNotStopped(seq);
+      if (S.backend !== "mock") throw new Error("Đã rời chế độ Mô phỏng — dừng tự gắp.");
+      const t = i / steps, ease = t * t * (3 - 2 * t);
+      render(await api("/api/move", { side: "follower", targets: Object.fromEntries(Object.entries(goal).map(([j, v]) => [j, Math.round((from[j] + (v - from[j]) * ease) * 100) / 100])) }));
+      await new Promise(done => setTimeout(done, 45));
+    }
+    await new Promise(done => setTimeout(done, 350));
+  };
+  labBusy = true;
+  try {
+    await glide(pose(above, 55), 900);
+    await glide(pose(grab, 55), 700);
+    await glide(pose(grab, 8), 500);
+    await glide(pose(above, 8), 600);
+    await glide(pose(overBin, 8), 900);
+    await glide(pose(inBin, 8), 500);
+    await glide(pose(inBin, 60), 400);
+    await glide(pose(overBin, 60), 500);
+  } finally {
+    labBusy = false;
+  }
+}
+
 /* ---------------- Dừng khẩn cấp ---------------- */
 let estopSeq = 0;
 let staleGesture = false; // Thao tác kéo/gõ dở dang lúc E-STOP không được gửi thành lệnh mới
@@ -1420,6 +1465,8 @@ document.addEventListener("click", e => {
       return;
     }
     case "estop": return estop();
+    case "labPick": return run(labPick);
+    case "labReset": arm3dView.lab()?.world.reset(); arm3dView.redraw(); return;
     case "estopReset": return run(async () => {
       const seq = estopSeq;
       dropTargets();

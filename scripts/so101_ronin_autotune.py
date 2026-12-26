@@ -113,8 +113,15 @@ def decode_s11(raw_u16: int) -> int:
 def read_homing_offsets_6(bus: FeetechRawBus) -> list[int]:
     out: list[int] = []
     for sid in range(1, 7):
-        raw = _read_u16(bus, sid, ADDR_HOMING_OFFSET)
-        out.append(decode_s11(raw) if raw is not None else 0)
+        raw = None
+        for _ in range(3):
+            raw = _read_u16(bus, sid, ADDR_HOMING_OFFSET)
+            if raw is not None:
+                break
+        if raw is None:
+            # Never guess 0 here: it would shift the calibrated zero by up to 180 deg
+            raise RuntimeError(f"Không đọc được Homing_Offset từ servo ID {sid} trên {bus.port}")
+        out.append(decode_s11(raw))
     return out
 
 
@@ -155,8 +162,10 @@ def ensure_bus_unlocked_single_turn(bus: FeetechRawBus) -> list[int]:
     """Unlocks any clamped EEPROM limits (< 350 deg) or multi-turn Phase bit 4 in < 40 ms."""
     unlocked_ids: list[int] = []
     for sid in range(1, 7):
-        lo = _read_u16(bus, sid, ADDR_MIN_LIMIT) or 0
-        hi = _read_u16(bus, sid, ADDR_MAX_LIMIT) or 4095
+        lo = _read_u16(bus, sid, ADDR_MIN_LIMIT)
+        hi = _read_u16(bus, sid, ADDR_MAX_LIMIT)
+        lo = 0 if lo is None else lo
+        hi = 4095 if hi is None else hi  # a real 0 (0/0 = multi-turn) must be unlocked, not hidden
         ph = _read_u8(bus, sid, ADDR_PHASE)
         if (hi - lo) < 4000 or (ph is not None and (ph & 0x10)):
             _unlock_servo_eeprom_limits(bus, sid, phase=ph)
@@ -192,6 +201,7 @@ def auto_calibrate_follower_gripper_bounds(
     *,
     lock: Any = None,
     soft_torque: int = 300,
+    abort: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Automatically feels BOTH mechanical hard-stops (Closed & Open) of Follower ID 6 (`gripper`)
     using velocity-confirmed stall detection at 30% soft RAM torque, without moving joints J1..J5!
@@ -201,7 +211,12 @@ def auto_calibrate_follower_gripper_bounds(
     zero = int(profile["zero"][5]) if profile is not None else 3491
     ref = float(profile["reference"][5]) if profile is not None else 100.0
 
+    def check_abort() -> None:
+        if abort is not None and abort():
+            raise RuntimeError("Đã dừng dò biên ngàm kẹp (E-STOP).")
+
     with _guard(lock):
+        check_abort()
         st0 = bus.read_servo_state(sid)
         if not st0:
             raise RuntimeError(f"Không đọc được servo ID 6 (Ngàm kẹp) trên {bus.port}.")
@@ -209,11 +224,6 @@ def auto_calibrate_follower_gripper_bounds(
             raise RuntimeError("Chỉ dò biên cơ khí tự động trên ngàm kẹp Follower 12V!")
         origin_tick = int(st0["pos_ticks"])
         offsets = read_homing_offsets_6(bus)
-        _set_sram_torque_limit(bus, sid, soft_torque)
-        # Set fast acceleration (254) so servo tracks step command with zero artificial ramp lag
-        bus._transact(sid, INST_WRITE, bytes([ADDR_ACCELERATION, 254]))
-        bus._transact(sid, INST_WRITE, bytes([ADDR_GOAL_POSITION]) + struct.pack("<H", origin_tick))
-        bus.set_torque(sid, True)
 
     def sweep_to_stop(direction: int, start_t: int) -> int:
         cmd = float(start_t)
@@ -223,6 +233,7 @@ def auto_calibrate_follower_gripper_bounds(
         for _ in range(210):  # up to ~1890 ticks (~166 deg) full jaw sweep
             cmd = max(30.0, min(4065.0, cmd + step))
             with _guard(lock):
+                check_abort()
                 bus._transact(sid, INST_WRITE, bytes([ADDR_GOAL_POSITION]) + struct.pack("<H", int(round(cmd))))
             time.sleep(0.030)
             with _guard(lock):
@@ -234,10 +245,22 @@ def auto_calibrate_follower_gripper_bounds(
                 # True mechanical stall = command leads by >55 ticks (~4.8 deg) AND shaft velocity ~ 0!
                 hits = hits + 1 if (lag > 55 and vel < 30) else 0
                 if hits >= 3:
+                    # Released torque (E-STOP) also looks like "lagging and not moving"
+                    with _guard(lock):
+                        if not bus.read_torque_enabled(sid):
+                            raise RuntimeError("Ngàm kẹp đã nhả lực khi đang dò biên — hủy kết quả.")
                     return last_pos
-        return last_pos
+        raise RuntimeError("Ngàm kẹp đi hết tầm dò mà chưa chạm cữ — kiểm tra horn servo hoặc dây rồi thử lại!")
 
+    finished = False
     try:
+        with _guard(lock):
+            check_abort()
+            _set_sram_torque_limit(bus, sid, soft_torque)
+            # Set fast acceleration (254) so servo tracks step command with zero artificial ramp lag
+            bus._transact(sid, INST_WRITE, bytes([ADDR_ACCELERATION, 254]))
+            bus._transact(sid, INST_WRITE, bytes([ADDR_GOAL_POSITION]) + struct.pack("<H", origin_tick))
+            bus.set_torque(sid, True)
         # 1. Feel exact mechanical CLOSED stop (-sign decreases angle toward closed jaws)
         closed_raw = sweep_to_stop(-sign, origin_tick)
         closed_use = max(25, min(4070, closed_raw + sign * 8))
@@ -252,12 +275,21 @@ def auto_calibrate_follower_gripper_bounds(
             u = quintic_smoothstep(k / mid_steps)
             t_cmd = int(round(open_use + u * (origin_tick - open_use)))
             with _guard(lock):
+                check_abort()
                 bus._transact(sid, INST_WRITE, bytes([ADDR_GOAL_POSITION]) + struct.pack("<H", t_cmd))
             time.sleep(0.025)
+        finished = True
     finally:
         with _guard(lock):
-            bus._transact(sid, INST_WRITE, bytes([ADDR_ACCELERATION, 120]))
-            _set_sram_torque_limit(bus, sid, 500)
+            try:
+                if not finished and bus.read_torque_enabled(sid):
+                    # Stopped mid-sweep: hold the current tick instead of pressing into the stop at higher torque
+                    st_now = bus.read_servo_state(sid)
+                    if st_now:
+                        bus.write_goal_position_ticks(sid, int(st_now["pos_ticks"]))
+            finally:
+                bus._transact(sid, INST_WRITE, bytes([ADDR_ACCELERATION, 120]))
+                _set_sram_torque_limit(bus, sid, 500)
 
     span_ticks = abs(open_use - closed_use)
     span_deg = round(span_ticks * 360.0 / 4096.0, 1)
@@ -339,6 +371,8 @@ def quintic_reset_follower_to_origin(
 
     # Engage soft compliant torque during reset (46% body, 28% gripper) so accidental contact yields safely
     with _guard(lock):
+        if abort is not None and abort():
+            return {"aborted": True}
         for sid in range(1, 7):
             _set_sram_torque_limit(bus, sid, 280 if sid == 6 else 460)
             bus._transact(sid, INST_WRITE, bytes([ADDR_ACCELERATION, 80]))
@@ -347,11 +381,10 @@ def quintic_reset_follower_to_origin(
 
     say(f"Pha 2/4: Đang đưa tay Follower 12V về Vị trí Gốc êm ({duration_s:.1f}s)…")
     stall_counts = [0] * 6
-    # Mid-arc table-clearance lift on shoulder_lift (+14 deg bell curve sin(pi*u)) when rotating base pan > 20 deg
+    # Mid-arc table-clearance lift on shoulder_lift (14 deg bell curve) when rotating base pan > 20 deg.
+    # Positive shoulder_lift tips the arm forward/down (so101_new_calib.urdf), so lifting = decreasing the angle.
     pan_sweep_deg = abs(goal_ticks[0] - start_raw[0]) * 360.0 / 4096.0
-    lift_arc_ticks = 0
-    if pan_sweep_deg > 20.0 and profile is not None:
-        lift_arc_ticks = int(round(14.0 * (4096.0 / 360.0))) * int(profile["sign"][1])
+    lift_arc_deg = 14.0 if pan_sweep_deg > 20.0 and profile is not None else 0.0
 
     for step in range(1, steps + 1):
         if abort is not None and abort():
@@ -365,12 +398,19 @@ def quintic_reset_follower_to_origin(
         arc = 4.0 * u * (1.0 - u)  # 0 -> 1 -> 0 parabolic clearance arc
 
         with _guard(lock):
+            # Re-check under the lock: an E-STOP may have released torque while we waited for it
+            if abort is not None and abort():
+                bus.disable_all_torque()
+                return {"aborted": True}
             cur_raw = read_raw_positions_6(bus)
             for i in range(6):
                 sid = i + 1
                 cmd = int(round(start_raw[i] + s * (goal_ticks[i] - start_raw[i])))
-                if i == 1 and lift_arc_ticks:
-                    cmd = max(20, min(4075, int(round(cmd + arc * lift_arc_ticks))))
+                if i == 1 and lift_arc_deg:
+                    sg = int(profile["sign"][1])
+                    q_cmd = joint_angle(cmd, int(profile["zero"][1]), sg, float(profile["reference"][1]))
+                    room = max(0.0, q_cmd - (float(URDF_AXES[1]["min"]) + 2.0))  # never push into the rear stop
+                    cmd = max(20, min(4075, int(round(cmd - sg * min(arc * lift_arc_deg, room) * 4096.0 / 360.0))))
                 # Lag-based collision guard (> 240 ticks ~ 21 deg lag for 6 consecutive cycles)
                 if abs(cmd - cur_raw[i]) > 240:
                     stall_counts[i] += 1
@@ -390,6 +430,8 @@ def quintic_reset_follower_to_origin(
             time.sleep(rem)
 
     time.sleep(0.14)
+    if abort is not None and abort():
+        return {"aborted": True}
     return {
         "aborted": False,
         "goal_deg": goal_deg,

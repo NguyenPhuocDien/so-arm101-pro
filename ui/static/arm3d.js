@@ -78,7 +78,7 @@ function createArm3dView(canvas, controls, joints) {
   let previewSync = false;
   let roleFocus = "follower";
   let yaw = 4;
-  let elevation = 15;
+  let elevation = 26;
   let zoom = 1;
   let drag = null;
   let frame = null;
@@ -162,8 +162,8 @@ function createArm3dView(canvas, controls, joints) {
       ? Object.keys(activePorts) : ["follower", "leader"];
     const roles = controls.role.value === "both" ? both : [controls.role.value];
     if (detailedScene) {
-      detailedScene.render({ roles, poses: displayed, selected, width, height, yaw, elevation, zoom });
-      if (animating) queueDraw();
+      const falling = detailedScene.render({ roles, poses: displayed, selected, width, height, yaw, elevation, zoom });
+      if (animating || falling) queueDraw();
       return;
     }
 
@@ -313,7 +313,7 @@ function createArm3dView(canvas, controls, joints) {
   });
   controls.reset.addEventListener("click", () => {
     yaw = 4;
-    elevation = 15;
+    elevation = 26;
     zoom = 1;
     queueDraw();
   });
@@ -415,5 +415,9 @@ function createArm3dView(canvas, controls, joints) {
     queueDraw();
   }
 
-  return { update, setSyncPreview, isSyncPreview: () => previewSync };
+  return {
+    update, setSyncPreview, isSyncPreview: () => previewSync,
+    lab: () => detailedScene,
+    redraw: queueDraw,
+  };
 }

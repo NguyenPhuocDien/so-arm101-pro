@@ -1,0 +1,426 @@
+{
+  "setup_mode": "single_pair",
+  "pair": {
+    "follower": {
+      "port": "COM13",
+      "id": "so101_follower",
+      "usb_serial_number": "5CE7002881",
+      "nominal_voltage_v": 12.0,
+      "power_note": "12V DC Follower"
+    },
+    "leader": {
+      "port": "COM11",
+      "id": "so101_leader",
+      "usb_serial_number": "5CE7001680",
+      "nominal_voltage_v": 5.0,
+      "power_note": "5V DC Leader (Torque OFF)"
+    }
+  },
+  "spare_leader": {
+    "port": "COM12",
+    "usb_serial_number": "5CE7002768"
+  },
+  "arms": {
+    "follower": {
+      "port": "COM13",
+      "id": "so101_follower",
+      "power_note": "12V DC Follower"
+    },
+    "left": {
+      "port": "COM11",
+      "id": "bimanual_follower_left",
+      "power_note": "12V DC Follower"
+    },
+    "right": {
+      "port": "COM_REPLACE_RF",
+      "id": "bimanual_follower_right",
+      "power_note": "12V DC Follower (Optional pair 2)"
+    }
+  },
+  "cameras": {
+    "wrist": 1,
+    "overview": 0
+  },
+  "joint_limits_deg": {
+    "shoulder_pan": [
+      -110.0,
+      110.0
+    ],
+    "shoulder_lift": [
+      -100.0,
+      100.0
+    ],
+    "elbow_flex": [
+      -96.8,
+      96.8
+    ],
+    "wrist_flex": [
+      -95.0,
+      95.0
+    ],
+    "wrist_roll": [
+      -157.2,
+      162.8
+    ],
+    "gripper": [
+      -36.0,
+      105.0
+    ]
+  },
+  "safe_poses": {
+    "home": {
+      "shoulder_pan": 0.0,
+      "shoulder_lift": 0.0,
+      "elbow_flex": 0.0,
+      "wrist_flex": 0.0,
+      "wrist_roll": 0.0,
+      "gripper": 35.0
+    },
+    "ready_above_workspace": {
+      "shoulder_pan": 0.0,
+      "shoulder_lift": 25.0,
+      "elbow_flex": -20.0,
+      "wrist_flex": 45.0,
+      "wrist_roll": 0.0,
+      "gripper": 70.0
+    },
+    "rest": {
+      "shoulder_pan": 0.0,
+      "shoulder_lift": -95.0,
+      "elbow_flex": 92.0,
+      "wrist_flex": -45.0,
+      "wrist_roll": 0.0,
+      "gripper": 0.0
+    }
+  },
+  "motion": {
+    "default_duration_s": 1.4,
+    "control_hz": 50,
+    "max_gripper_open": -38.0,
+    "max_gripper_close": 24.0
+  },
+  "master_start_pose": {
+    "usb_serial_number": "5CE7002881",
+    "port_recorded": "COM13",
+    "recorded_at": "2026-12-25 19:20:00",
+    "degrees": {
+      "shoulder_pan": 0.0,
+      "shoulder_lift": 12.0,
+      "elbow_flex": -12.0,
+      "wrist_flex": 15.0,
+      "wrist_roll": 0.0,
+      "gripper": 50.0
+    }
+  },
+  "joint_invert": {
+    "follower": {
+      "shoulder_pan": false,
+      "shoulder_lift": false,
+      "elbow_flex": false,
+      "wrist_flex": false,
+      "wrist_roll": false,
+      "gripper": false
+    },
+    "leader": {
+      "shoulder_pan": false,
+      "shoulder_lift": false,
+      "elbow_flex": false,
+      "wrist_flex": false,
+      "wrist_roll": false,
+      "gripper": false
+    }
+  },
+  "sp041_profiles": {
+    "leader": {
+      "zero": [
+        3067,
+        817,
+        143,
+        2043,
+        2054,
+        3239
+      ],
+      "reference": [
+        110.0,
+        -100.0,
+        96.83,
+        -95.0,
+        162.79,
+        100.0
+      ],
+      "sign": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "directions_confirmed": true,
+      "role": "leader",
+      "port": "COM11",
+      "usb_serial_number": "5CE7001680",
+      "synced_at": "2026-12-25 19:11:08"
+    },
+    "port:COM11": {
+      "zero": [
+        3067,
+        817,
+        143,
+        2043,
+        2054,
+        3239
+      ],
+      "reference": [
+        110.0,
+        -100.0,
+        96.83,
+        -95.0,
+        162.79,
+        100.0
+      ],
+      "sign": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "directions_confirmed": true,
+      "role": "leader",
+      "port": "COM11",
+      "usb_serial_number": "5CE7001680",
+      "synced_at": "2026-12-25 19:11:08"
+    },
+    "sn:5CE7001680": {
+      "zero": [
+        3067,
+        817,
+        143,
+        2043,
+        2054,
+        3239
+      ],
+      "reference": [
+        110.0,
+        -100.0,
+        96.83,
+        -95.0,
+        162.79,
+        100.0
+      ],
+      "sign": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "directions_confirmed": true,
+      "role": "leader",
+      "port": "COM11",
+      "usb_serial_number": "5CE7001680",
+      "synced_at": "2026-12-25 19:11:08",
+      "magnet_zero": [
+        1211,
+        2682,
+        17,
+        3659,
+        891,
+        3325
+      ],
+      "recorded_offsets": [
+        -1856,
+        1865,
+        -126,
+        1616,
+        -1163,
+        86
+      ]
+    },
+    "follower": {
+      "zero": [
+        3300,
+        911,
+        3156,
+        967,
+        3901,
+        3491
+      ],
+      "reference": [
+        110.0,
+        -100.0,
+        96.83,
+        -95.0,
+        162.79,
+        100.0
+      ],
+      "sign": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "directions_confirmed": true,
+      "role": "follower",
+      "port": "COM13",
+      "usb_serial_number": "5CE7002881",
+      "synced_at": "2026-12-25 18:17:18"
+    },
+    "port:COM13": {
+      "zero": [
+        3300,
+        911,
+        3156,
+        967,
+        3901,
+        3491
+      ],
+      "reference": [
+        110.0,
+        -100.0,
+        96.83,
+        -95.0,
+        162.79,
+        100.0
+      ],
+      "sign": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "directions_confirmed": true,
+      "role": "follower",
+      "port": "COM13",
+      "usb_serial_number": "5CE7002881",
+      "synced_at": "2026-12-25 18:17:18"
+    },
+    "sn:5CE7002881": {
+      "zero": [
+        3300,
+        911,
+        3156,
+        967,
+        3901,
+        3491
+      ],
+      "reference": [
+        110.0,
+        -100.0,
+        96.83,
+        -95.0,
+        162.79,
+        100.0
+      ],
+      "sign": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "directions_confirmed": true,
+      "role": "follower",
+      "port": "COM13",
+      "usb_serial_number": "5CE7002881",
+      "synced_at": "2026-12-25 18:17:18",
+      "magnet_zero": [
+        2380,
+        2291,
+        1182,
+        3772,
+        383,
+        244
+      ],
+      "recorded_offsets": [
+        -920,
+        1380,
+        -1974,
+        -1291,
+        578,
+        849
+      ]
+    }
+  },
+  "boundary_reference": {
+    "usb_serial_number": "5CE7002881",
+    "recorded_at": "2026-12-25 18:08:27",
+    "directions": {
+      "shoulder_pan": 0,
+      "shoulder_lift": -1,
+      "elbow_flex": 1,
+      "wrist_flex": 0,
+      "wrist_roll": 0,
+      "gripper": 1
+    },
+    "stops": {
+      "elbow_flex": {
+        "tick": 3187,
+        "type": "mechanical",
+        "direction": 1
+      },
+      "shoulder_lift": {
+        "tick": 890,
+        "type": "mechanical",
+        "direction": -1
+      },
+      "gripper": {
+        "tick": 3508,
+        "type": "mechanical",
+        "direction": 1
+      }
+    }
+  },
+  "gripper_bounds": {
+    "follower": {
+      "closed_stop_raw": 1970,
+      "open_stop_raw": 3531,
+      "closed_tick": 1978,
+      "open_tick": 3519,
+      "magnet_closed": 2827,
+      "magnet_open": 272,
+      "closed_deg": -32.98,
+      "open_deg": 102.46,
+      "span_ticks": 1541,
+      "span_deg": 135.4,
+      "port": "COM13",
+      "usb_serial_number": "5CE7002881",
+      "calibrated_at": "2026-12-25 20:20:20"
+    },
+    "sn:5CE7002881": {
+      "closed_stop_raw": 1970,
+      "open_stop_raw": 3531,
+      "closed_tick": 1978,
+      "open_tick": 3519,
+      "magnet_closed": 2827,
+      "magnet_open": 272,
+      "closed_deg": -32.98,
+      "open_deg": 102.46,
+      "span_ticks": 1541,
+      "span_deg": 135.4,
+      "port": "COM13",
+      "usb_serial_number": "5CE7002881",
+      "calibrated_at": "2026-12-25 20:20:20"
+    },
+    "leader": {
+      "closed_deg": -4.77,
+      "open_deg": 99.5,
+      "port": "COM11",
+      "usb_serial_number": "5CE7001680"
+    },
+    "sn:5CE7001680": {
+      "closed_deg": -4.77,
+      "open_deg": 99.5,
+      "port": "COM11",
+      "usb_serial_number": "5CE7001680"
+    }
+  }
+}

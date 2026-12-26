@@ -1,14 +1,17 @@
-"""Full-Reach Extension & Adaptive Force-Sensing Grasp Law for SO-ARM101 Pro (COM11).
+"""Full-Reach Extension & Adaptive Force-Sensing Grasp Law for SO-ARM101 Pro (Follower 12V).
 
-Verified factory zero on Seeed SO-ARM101 Pro Follower (COM11):
+Raw factory zero, used only while the Follower has no SP041 sync (`sp041_synced` = false):
 - Folded rest stop is at J2 (shoulder_lift) = 0 deg, J3 (elbow_flex) = 0 deg.
 - Forward shoulder extension: J2 increases  0 -> +78..+92 deg
 - Forearm unfold / extension: J3 decreases  0 -> -75..-88 deg
 - Gripper OPEN              : J6 decreases  0 -> -38 deg
 - Gripper CLOSE / GRASP     : J6 increases -38 -> +24 deg (stops automatically on contact torque!)
 
+After SP041 sync Studio reports URDF angles and the gripper runs the OTHER way (closed ~ -33 deg,
+open ~ +102 deg), so open/close angles come from `gripper_bounds` in mcp_server/config.json.
+
 5-Phase Closed-Loop Control Law:
-1. Pre-Open Gripper (-36 deg) with load limit so jaws open cleanly before reaching.
+1. Pre-Open Gripper with load limit so jaws open cleanly before reaching.
 2. Coordinated Full-Reach Trajectory (J2 -> +76 deg, J3 -> -76 deg, J4 -> +22 deg)
    using smoothstep interpolation + real-time collision/table Load-Guard (|load| < 420).
 3. Vision Snapshot at Full Reach (wrist camera looks forward over workspace/object).
@@ -24,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -51,14 +55,54 @@ def api_post(path: str, payload: dict) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def estop_events(st: dict) -> set[tuple[str, str]]:
+    return {(e["time"], e["message"]) for e in st.get("logs", []) if "EMERGENCY STOP" in e.get("message", "")}
+
+
+def post_move(targets: dict[str, float], seen_estops: set[tuple[str, str]]) -> dict:
+    """POST /api/move, but stop for good once E-STOP was pressed: a new goal turns the torque back on."""
+    try:
+        st = api_post("/api/move", {"side": "follower", "targets": targets})
+    except urllib.error.HTTPError as exc:  # Studio tu choi lenh (vd. vua E-STOP): bao ly do roi dung
+        raise SystemExit(f"[Studio] {json.loads(exc.read()).get('error', exc)}") from exc
+    if estop_events(st) - seen_estops:
+        api_post("/api/estop", {})
+        raise SystemExit("[E-STOP] Da nhan E-STOP tu Studio UI -> dung han chuong trinh, torque da nha.")
+    return st
+
+
+def gripper_open_close_deg(st: dict) -> tuple[float, float]:
+    """(open, close) gripper angles in the frame Studio is reporting right now."""
+    g = st["arms"]["follower"]["gripper"]
+    if not g.get("sp041_synced"):
+        return -36.0, 22.0
+    cfg = st["config"]
+    bounds = cfg.get("gripper_bounds") or {}
+    sn = cfg["pair"]["follower"].get("usb_serial_number")
+    entry = bounds.get(f"sn:{sn}") or bounds.get("follower") or {}
+    # Same fallback as ui/server.py get_gripper_bounds_deg()
+    open_deg, close_deg = float(entry.get("open_deg", 99.5)), float(entry.get("closed_deg", -30.0))
+    if g.get("inverted"):
+        lo, hi = cfg["joint_limits_deg"]["gripper"]
+        open_deg, close_deg = lo + hi - open_deg, lo + hi - close_deg
+    return open_deg, close_deg
+
+
+MAX_AVG_SPEED = 90.0  # deg/s, same as scripts/lock_start_pose.py
+
+
 def guarded_smooth_move(
     start: dict[str, float],
     goal: dict[str, float],
     duration_s: float = 1.8,
     hz: int = 30,
     max_load: int = 440,
+    *,
+    seen_estops: set,
 ) -> tuple[dict[str, float], bool]:
     """Smoothstep trajectory with real-time contact/obstacle load guard."""
+    # duration_s is a minimum: from the folded rest pose the first move is > 120 deg
+    duration_s = max(duration_s, max(abs(goal[k] - start[k]) for k in goal) / MAX_AVG_SPEED)
     steps = max(4, int(duration_s * hz))
     dt = duration_s / steps
     t0 = time.perf_counter()
@@ -68,7 +112,7 @@ def guarded_smooth_move(
         u = i / steps
         s = u * u * (3.0 - 2.0 * u)
         cmd = {k: round(start[k] + s * (goal[k] - start[k]), 2) for k in goal}
-        st = api_post("/api/move", {"side": "follower", "targets": cmd})
+        st = post_move(cmd, seen_estops)
         last_cmd = cmd
 
         # Check load every 3rd step to keep motion silky smooth while catching contact early
@@ -79,7 +123,9 @@ def guarded_smooth_move(
                 if ld > max_load:
                     print(f"  [Load-Guard] Phat hien luc can tai {j} (|load|={ld} > {max_load}) -> dung ha an toan!")
                     actual = {k: float(arm[k]["position_deg"]) for k in arm}
-                    api_post("/api/move", {"side": "follower", "targets": actual})
+                    # Keep squeezing: the measured gripper angle would release the grip force and drop the object
+                    actual["gripper"] = cmd.get("gripper", actual.get("gripper", 0.0))
+                    post_move(actual, seen_estops)
                     return actual, True
 
         rem = (t0 + i * dt) - time.perf_counter()
@@ -91,22 +137,26 @@ def guarded_smooth_move(
 
 
 def adaptive_grasp(
-    open_deg: float = -36.0,
-    close_limit_deg: float = 22.0,
+    open_deg: float,
+    close_limit_deg: float,
     step_deg: float = 2.2,
     load_threshold: int = 95,
     current_threshold_ma: float = 45.0,
+    *,
+    seen_estops: set,
 ) -> dict:
     """Closes gripper progressively until object contact torque is sensed."""
     cur = open_deg
+    closing = 1.0 if close_limit_deg > open_deg else -1.0  # sign of the closing direction in this frame
     consecutive_hits = 0
     grasped = False
     peak_load = 0
     peak_curr = 0.0
 
-    while cur < close_limit_deg:
-        cur = min(close_limit_deg, round(cur + step_deg, 2))
-        st = api_post("/api/move", {"side": "follower", "targets": {"gripper": cur}})
+    while (close_limit_deg - cur) * closing > 0:
+        left = abs(close_limit_deg - cur)
+        cur = close_limit_deg if left <= step_deg else round(cur + closing * step_deg, 2)
+        st = post_move({"gripper": cur}, seen_estops)
         time.sleep(0.055)
         g = st["arms"]["follower"]["gripper"]
         ld = abs(int(g.get("load", 0)))
@@ -115,12 +165,12 @@ def adaptive_grasp(
         peak_load = max(peak_load, ld)
         peak_curr = max(peak_curr, ma)
 
-        # Contact detected BEFORE mechanical closed stop (~18..22 deg)
-        if pos < (close_limit_deg - 3.5) and (ld >= load_threshold or ma >= current_threshold_ma):
+        # Contact detected BEFORE mechanical closed stop
+        if (close_limit_deg - pos) * closing > 3.5 and (ld >= load_threshold or ma >= current_threshold_ma):
             consecutive_hits += 1
             if consecutive_hits >= 2:
-                hold_deg = min(close_limit_deg, round(pos + 1.8, 2))
-                api_post("/api/move", {"side": "follower", "targets": {"gripper": hold_deg}})
+                hold_deg = round(pos + closing * 1.8, 2)
+                post_move({"gripper": hold_deg}, seen_estops)
                 grasped = True
                 return {
                     "grasped": True,
@@ -162,8 +212,8 @@ def main() -> None:
     ap.add_argument("--reach_shoulder", type=float, default=74.0, help="Forward shoulder extension (0..95 deg)")
     ap.add_argument("--reach_elbow", type=float, default=-74.0, help="Forearm unfold extension (0..-95 deg)")
     ap.add_argument("--reach_wrist", type=float, default=18.0, help="Wrist pitch at reach")
-    ap.add_argument("--open_deg", type=float, default=-36.0, help="Gripper open angle")
-    ap.add_argument("--close_deg", type=float, default=22.0, help="Gripper fully-closed angle")
+    ap.add_argument("--open_deg", type=float, default=None, help="Gripper open angle (default: calibrated bound)")
+    ap.add_argument("--close_deg", type=float, default=None, help="Gripper fully-closed angle (default: calibrated bound)")
     ap.add_argument("--keep_holding", action="store_true", help="Keep holding object in lifted pose instead of returning to rest")
     args = ap.parse_args()
 
@@ -178,7 +228,12 @@ def main() -> None:
         except Exception:
             pass
 
-    arm0 = api_get("/api/status")["arms"]["follower"]
+    st = api_get("/api/status")
+    seen_estops = estop_events(st)
+    arm0 = st["arms"]["follower"]
+    open_deg, close_deg = gripper_open_close_deg(st)
+    args.open_deg = open_deg if args.open_deg is None else args.open_deg
+    args.close_deg = close_deg if args.close_deg is None else args.close_deg
     rest_pose = {j: float(arm0[j]["position_deg"]) for j in arm0}
     print("[1/5] Pose xuat phat:", rest_pose)
 
@@ -191,7 +246,9 @@ def main() -> None:
         prep["elbow_flex"] = min(-25.0, rest_pose["elbow_flex"])
         prep["gripper"] = args.open_deg
         print(f"[2/5] Mo rong ngam kep ({args.open_deg} deg) & nang khoi de nghi...")
-        pose1, _ = guarded_smooth_move(rest_pose, prep, duration_s=1.2)
+        pose1, hit = guarded_smooth_move(rest_pose, prep, duration_s=1.2, seen_estops=seen_estops)
+        if hit:
+            raise SystemExit("[Load-Guard] Bi can ngay khi nang khoi de nghi -> khong vuon tiep. Hay kiem tra vat can.")
 
         # Phase 2: Full forward reach ("Day full can")
         reach = dict(pose1)
@@ -204,13 +261,13 @@ def main() -> None:
             f"[3/5] DAY FULL CAN ra phia truoc: J2=+{args.reach_shoulder} deg, "
             f"J3={args.reach_elbow} deg, J4=+{args.reach_wrist} deg..."
         )
-        pose_reach, hit = guarded_smooth_move(pose1, reach, duration_s=2.0, max_load=450)
+        pose_reach, hit = guarded_smooth_move(pose1, reach, duration_s=2.0, max_load=450, seen_estops=seen_estops)
         cam_reach = snap_cam(cap, "full_reach_open")
         print(f"  -> Da vuon toi: J2={pose_reach['shoulder_lift']} deg, J3={pose_reach['elbow_flex']} deg | Cam={cam_reach}")
 
         # Phase 3: Adaptive Force-Sensing Grasp
         print("[4/5] Khep ngam kep thong minh (do Present_Load & Current de bat vat the)...")
-        grasp_info = adaptive_grasp(open_deg=args.open_deg, close_limit_deg=args.close_deg)
+        grasp_info = adaptive_grasp(open_deg=args.open_deg, close_limit_deg=args.close_deg, seen_estops=seen_estops)
         cam_grasp = snap_cam(cap, "full_reach_grasped")
         if grasp_info["grasped"]:
             print(
@@ -233,6 +290,7 @@ def main() -> None:
             {**pose_reach, "gripper": grasp_info["hold_deg"]},
             lifted,
             duration_s=1.4,
+            seen_estops=seen_estops,
         )
         cam_lift = snap_cam(cap, "full_reach_lifted")
         print(f"  -> Da nhac len: J2={pose_lift['shoulder_lift']} deg | Cam={cam_lift}")
@@ -242,7 +300,7 @@ def main() -> None:
         else:
             time.sleep(0.6)
             print("  -> Thu gon can muot ma ve vi tri nghi ban dau...")
-            guarded_smooth_move(pose_lift, rest_pose, duration_s=2.0, max_load=520)
+            guarded_smooth_move(pose_lift, rest_pose, duration_s=2.0, max_load=520, seen_estops=seen_estops)
             print("[Done] Da thu can ve vi tri xuat phat an toan!")
     finally:
         cap.release()

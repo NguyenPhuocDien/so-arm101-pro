@@ -159,10 +159,12 @@ def sync_endpoints(
     zero: list[int] = []
     for i in range(6):
         values = [int(f["raw"][i]) for f in recent]
-        spread = max(values) - min(values)
+        # Unwrap around the first sample so an endpoint sitting on the 4095 <-> 0 seam can still be captured
+        rel = [((v - values[0] + 6144) % 4096) - 2048 for v in values]
+        spread = max(rel) - min(rel)
         if spread > 4:
             raise RuntimeError(f"Giữ yên ID {i + 1} ({JOINT_LABELS_VI[i]} đang dao động {spread} tick)")
-        zero.append(int(round(sum(values) / len(values))))
+        zero.append((values[0] + int(round(sum(rel) / len(rel)))) % 4096)
 
     return {
         "zero": zero,
@@ -248,6 +250,8 @@ def angle_to_raw_tick(
        and clamps to `[12..4083]` so STS3215 Position Mode NEVER wraps 350° backward across 0/4095!
     """
     q = float(target_deg)
+    if not math.isfinite(q):  # min/max would silently turn NaN into the joint limit
+        raise ValueError(f"Góc đích không hợp lệ: {target_deg}")
     if joint_index is not None and 0 <= joint_index < len(URDF_AXES):
         ax = URDF_AXES[joint_index]
         q = max(float(ax["min"]), min(float(ax["max"]), q))
@@ -302,8 +306,8 @@ def recenter_follower_single_turn(bus: FeetechRawBus, profile: dict[str, Any]) -
 
     Only adjusts servos whose working stroke `[URDF_MIN..URDF_MAX]` crosses `0` or `4095`.
     Shifts `Homing_Offset` (`ADDR 31`) while torque is OFF so `0°` sits near `2048`, then
-    re-reads `Present_Position` (`ADDR 56`) to update `profile['zero'][i]` by the exact
-    measured hardware delta (zero angular drift!).
+    re-reads `Homing_Offset` to update `profile['zero'][i]` by the exact register delta
+    (not by `Present_Position`: the released arm may be sagging between two position reads).
     """
     spans = check_single_turn_span(profile)
     adjusted_ids: list[int] = []
@@ -330,19 +334,26 @@ def recenter_follower_single_turn(bus: FeetechRawBus, profile: dict[str, Any]) -
         new_ofs = max(-2047, min(2047, new_ofs))
 
         bus.set_torque(sid, False)
-        bus._transact(sid, INST_WRITE, bytes([ADDR_EEPROM_LOCK, 0]))
-        time.sleep(0.01)
-        bus._transact(sid, INST_WRITE, bytes([ADDR_MIN_LIMIT]) + struct.pack("<HH", 0, 4095))
-        time.sleep(0.012)
-        bus._transact(sid, INST_WRITE, bytes([ADDR_HOMING_OFFSET]) + struct.pack("<H", _encode_s11(new_ofs)))
-        time.sleep(0.015)
-        bus._transact(sid, INST_WRITE, bytes([ADDR_EEPROM_LOCK, 1]))
-        time.sleep(0.01)
+        try:
+            bus._transact(sid, INST_WRITE, bytes([ADDR_EEPROM_LOCK, 0]))
+            time.sleep(0.01)
+            bus._transact(sid, INST_WRITE, bytes([ADDR_MIN_LIMIT]) + struct.pack("<HH", 0, 4095))
+            time.sleep(0.012)
+            bus._transact(sid, INST_WRITE, bytes([ADDR_HOMING_OFFSET]) + struct.pack("<H", _encode_s11(new_ofs)))
+            time.sleep(0.015)
+        finally:
+            bus._transact(sid, INST_WRITE, bytes([ADDR_EEPROM_LOCK, 1]))
+            time.sleep(0.01)
 
-        d_after = bus._transact(sid, INST_READ, bytes([ADDR_PRESENT_POSITION, 2]), expect_len=2)
-        if d_after:
-            pos_after = struct.unpack("<H", d_after)[0]
-            actual_shift = ((pos_after - pos_before + 6144) % 4096) - 2048
+        d_after = None
+        for _ in range(5):
+            d_after = bus._transact(sid, INST_READ, bytes([ADDR_HOMING_OFFSET, 2]), expect_len=2)
+            if d_after:
+                break
+        if not d_after:
+            raise RuntimeError(f"Không đọc lại được Homing_Offset ID {sid} sau khi ghi — hãy làm lại '1. Sync mốc'.")
+        actual_shift = old_ofs - _decode_s11(struct.unpack("<H", d_after)[0])
+        if actual_shift:
             profile["zero"][i] = (int(profile["zero"][i]) + actual_shift) % 4096
             adjusted_ids.append(sid)
     return adjusted_ids
@@ -400,6 +411,9 @@ def solve_so101_ik_meters(
     Returns:
       Dict of 6 URDF joint angles in degrees matching `so101_new_calib.urdf`.
     """
+    given = [forward_m, lateral_m, roll_deg] + [v for v in (z_tip_m, gripper_deg) if v is not None]
+    if not all(math.isfinite(float(v)) for v in given):
+        raise ValueError("Tọa độ đích IK không hợp lệ (NaN/Inf)")
     rad = math.pi / 180.0
     r = math.hypot(lateral_m, max(1e-4, forward_m))
     a, b, c = 0.116, 0.135, 0.1594

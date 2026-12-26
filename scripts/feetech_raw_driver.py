@@ -65,29 +65,47 @@ class FeetechRawBus:
             self._ser = None
 
     def _transact(self, servo_id: int, inst: int, params: bytes = b"", expect_len: int = 0) -> bytes | None:
-        if not self._ser or not self._ser.is_open:
-            raise RuntimeError(f"Serial port {self.port} is not open")
         length = len(params) + 2
         body = bytes([servo_id, length, inst]) + params
         pkt = HEADER + body + bytes([_checksum(body)])
 
         with self._lock:
+            # Checked under the lock: another thread may disconnect() while this one waits
+            if not self._ser or not self._ser.is_open:
+                raise RuntimeError(f"Serial port {self.port} is not open")
             self._ser.reset_input_buffer()
             self._ser.write(pkt)
             self._ser.flush()
             if servo_id == 0xFE:  # broadcast: no status packet
                 return b""
-            hdr = self._ser.read(4)
-            if len(hdr) < 4 or hdr[:2] != HEADER:
+            # Skip late replies that belong to an earlier (timed-out) request
+            for _ in range(4):
+                status = self._read_status_packet()
+                if status is None:
+                    return None
+                resp_id, payload = status
+                if resp_id == servo_id and (not expect_len or len(payload) == expect_len):
+                    return payload
+            return None
+
+    def _read_status_packet(self) -> tuple[int, bytes] | None:
+        """Reads one status packet: resyncs on the header, then verifies length and checksum."""
+        hdr = self._ser.read(4)
+        skipped = 0
+        while len(hdr) == 4 and (hdr[:2] != HEADER or hdr[2] == 0xFF):
+            skipped += 1
+            if skipped > 64:
                 return None
-            resp_len = hdr[3]
-            rest = self._ser.read(resp_len)
-            if len(rest) < resp_len or resp_len < 2:
-                return None
-            payload = rest[1:-1]  # strip error byte and checksum
-            if expect_len and len(payload) < expect_len:
-                return None
-            return payload
+            hdr = hdr[1:] + self._ser.read(1)
+        if len(hdr) < 4:
+            return None
+        resp_len = hdr[3]
+        rest = self._ser.read(resp_len)
+        if len(rest) < resp_len or resp_len < 2:
+            return None
+        if _checksum(hdr[2:] + rest[:-1]) != rest[-1]:
+            return None
+        return hdr[2], rest[1:-1]  # strip error byte and checksum
 
     def ping(self, servo_id: int) -> bool:
         return self._transact(servo_id, INST_PING) is not None
@@ -111,6 +129,7 @@ class FeetechRawBus:
         if data is None:
             return None
         pos_raw, spd_raw, load_raw = struct.unpack_from("<HHH", data, 0)
+        pos_raw = _decode_signed_mag(pos_raw, 15)  # negative only in multi-turn mode
         voltage_raw = data[6]
         temp_c = data[7]
         current_raw = struct.unpack_from("<H", data, 13)[0]
@@ -127,9 +146,12 @@ class FeetechRawBus:
 
     def write_goal_position_ticks(self, servo_id: int, ticks: int) -> None:
         t = max(0, min(4095, int(ticks)))
+        goal = struct.pack("<H", t)
+        # Goal first, torque second: enabling torque on a stale Goal_Position makes the joint jump
+        if self._transact(servo_id, INST_WRITE, bytes([ADDR_GOAL_POSITION]) + goal) is None:
+            if self._transact(servo_id, INST_READ, bytes([ADDR_GOAL_POSITION, 2]), expect_len=2) != goal:
+                return
         self.set_torque(servo_id, True)
-        params = bytes([ADDR_GOAL_POSITION]) + struct.pack("<H", t)
-        self._transact(servo_id, INST_WRITE, params)
 
     def write_goal_position_deg(self, servo_id: int, deg: float) -> None:
         ticks = int(round(2048 + deg * (4096.0 / 360.0)))

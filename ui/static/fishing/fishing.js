@@ -181,6 +181,7 @@ function computeAxisDeltaTicks(raw, refTicks, axisKey) {
 
 function loadPortCal(p, port) {
   if (!port) return;
+  p.cal = defaultCalibration(); // Không mang ngưỡng của tay cầm cũ sang cổng mới
   const saved = store.get(`cal.${p.i}.${port}`, null);
   if (saved) {
     p.cal = { ...defaultCalibration(), ...saved };
@@ -191,12 +192,11 @@ function loadPortCal(p, port) {
       try {
         const sp = JSON.parse(spRaw);
         if (sp && Array.isArray(sp.zero) && sp.zero.length === 6) {
-          p.cal = {
-            ...defaultCalibration(),
-            surfaceTicks: sp.zero.slice(),
-            panCenter: sp.zero[0],
-            gripOpenTick: sp.zero[5],
-          };
+          // sp.zero là tick ở CUỐI hành trình (đế +110°), nên phải quy về 0° mới là giữa làn;
+          // mặt nước lấy theo tư thế thật ở gói tin đầu tiên
+          const back = (sp.sign?.[0] ?? 1) * (sp.reference?.[0] ?? 0) / TICKS_TO_DEG;
+          p.cal.panCenter = ((Math.round(sp.zero[0] - back) % 4096) + 4096) % 4096;
+          p.cal.gripOpenTick = sp.zero[5];
         }
       } catch {}
     }
@@ -217,8 +217,8 @@ function updatePlayerChannels(p, now) {
   // Auto-bootstrap surface reference on first live packet so the arm responds immediately!
   if (!Array.isArray(p.cal.surfaceTicks) || p.cal.surfaceTicks.length !== 6) {
     p.cal.surfaceTicks = p.raw.slice();
-    p.cal.panCenter = p.raw[0];
-    p.cal.gripOpenTick = p.raw[5];
+    p.cal.panCenter ??= p.raw[0];
+    p.cal.gripOpenTick ??= p.raw[5];
   }
 
   const ref = p.cal.surfaceTicks;
@@ -400,34 +400,31 @@ function feedGuidedSweep(p, raw, now) {
 }
 
 /* ---------------- SSE 50Hz Connection & Auto-Discovery ---------------- */
-function connectPort(p, portName) {
-  if (p.stream) {
-    p.stream.close();
-    p.stream = null;
-  }
-  // Prevent both players holding the exact same COM port simultaneously
-  const other = players[1 - p.i];
-  if (portName && other.port === portName) {
-    pushToast(p, `Cổng ${portName} đang dùng cho ${other.short}!`, false);
-    renderDeck();
-    return;
-  }
-  p.port = portName;
+const gameVisible = () => !document.hidden && !window.frameElement?.closest("[hidden]");
+
+function dropSignal(p) {
   p.raw = null;
   p.prevRaw = null;
-  p.lastRx = -1e9;
-  store.set(`port.${p.i}`, portName);
-  loadPortCal(p, portName);
-
-  if (!portName) {
+  if (p.sweepJob) {
+    p.sweepJob = null;
+    pushToast(p, "Mất tín hiệu khi đang đo ngưỡng — hãy đo lại!", false);
     renderDeck();
-    return;
   }
-  const es = new EventSource("/" + portName);
+}
+
+function closeStream(p) {
+  p.stream?.close();
+  p.stream = null;
+  dropSignal(p);
+}
+
+function openStream(p) {
+  if (p.stream || !p.port || !gameVisible()) return;
+  const es = new EventSource("/" + p.port);
   p.stream = es;
   es.onmessage = evt => {
     if (evt.data === "offline") {
-      p.raw = null;
+      dropSignal(p);
       return;
     }
     const nums = evt.data.split(",").map(Number);
@@ -438,7 +435,34 @@ function connectPort(p, portName) {
     p.lastRx = now;
     if (p.sweepJob) feedGuidedSweep(p, nums, now);
   };
-  es.onerror = () => { p.raw = null; };
+  es.onerror = () => dropSignal(p);
+}
+
+// Game bị che (đổi tab) thì đóng luồng 50 Hz: trình duyệt chỉ cho 6 kết nối tới server,
+// để luồng chạy ngầm sẽ làm lệnh từ Studio (kể cả E-STOP) phải xếp hàng chờ
+function syncStreams() {
+  players.forEach(p => {
+    if (!gameVisible()) closeStream(p);
+    else if (portNames.includes(p.port)) openStream(p);
+  });
+}
+document.addEventListener("visibilitychange", syncStreams);
+window.addEventListener("studio:visibility", syncStreams);
+
+function connectPort(p, portName) {
+  // Prevent both players holding the exact same COM port simultaneously
+  const other = players[1 - p.i];
+  if (portName && other.port === portName) {
+    pushToast(p, `Cổng ${portName} đang dùng cho ${other.short}!`, false);
+    renderDeck();
+    return;
+  }
+  closeStream(p);
+  p.port = portName;
+  p.lastRx = -1e9;
+  store.set(`port.${p.i}`, portName);
+  loadPortCal(p, portName);
+  openStream(p);
   renderDeck();
 }
 
@@ -608,7 +632,11 @@ function tryGrabNearest(p, extraRadius = 26) {
   p.held = best;
   best.caughtBy = p.i;
   p.reelEmpty = false;
-  if (gameState !== "play") startMatch();
+  if (gameState !== "play") {
+    const { hookX, hookY, boatX } = p;
+    startMatch();
+    Object.assign(p, { hookX, hookY, boatX }); // Vẫn phải kéo cá lên từ độ sâu đang câu
+  }
   // Re-attach caught item cleanly if startMatch reset ocean
   if (!entities.includes(best)) {
     entities.push(best);
@@ -650,7 +678,12 @@ const KEY_MAP = [
   { ArrowLeft: "l", ArrowRight: "r", ArrowUp: "u", ArrowDown: "d", Enter: "grip" },
 ];
 
+let viaTab = false; // Đang đi bằng phím Tab tới một nút/danh sách: để trình duyệt xử lý phím cho điều khiển đó
+window.addEventListener("pointerdown", () => { viaTab = false; }, true);
+
 window.addEventListener("keydown", e => {
+  if (e.key === "Tab") viaTab = true;
+  if (viaTab && document.activeElement?.matches("button, select")) return;
   if (e.code === "Space" && document.activeElement?.tagName !== "SELECT") {
     if (gameState !== "play") {
       e.preventDefault();
@@ -665,6 +698,10 @@ window.addEventListener("keydown", e => {
       players[idx].kbd[k] = 1;
     }
   });
+});
+
+window.addEventListener("blur", () => {
+  players.forEach(p => { p.kbd = { l: 0, r: 0, u: 0, d: 0, grip: 0 }; });
 });
 
 window.addEventListener("keyup", e => {
@@ -1473,8 +1510,9 @@ function drawScoreboard() {
   ctx.textAlign = "center";
   ctx.font = "800 27px 'Cascadia Mono', Consolas, monospace";
   ctx.fillStyle = timeLeft <= 10 && gameState === "play" ? "#fb7185" : "#fde047";
-  const mins = Math.floor(timeLeft / 60);
-  const secs = String(Math.ceil(timeLeft % 60)).padStart(2, "0");
+  const left = Math.ceil(timeLeft);
+  const mins = Math.floor(left / 60);
+  const secs = String(left % 60).padStart(2, "0");
   ctx.fillText(gameState === "ready" ? "SẴN SÀNG" : `${mins}:${secs}`, W / 2, 37);
   ctx.font = "600 11.5px 'Segoe UI', sans-serif";
   ctx.fillStyle = "#cbd5e1";
@@ -1512,6 +1550,19 @@ function formatPortOption(name) {
   return roleTxt ? `${name} · ${roleTxt}` : name;
 }
 
+function deckBadge(p) {
+  const online = p.ch.live;
+  const cls = p.sweepJob ? "live" : (online && p.cal.calibrated ? "ok" : "");
+  const txt = laneMode === "solo" && p.i === 1
+    ? "Đang tắt (Chế độ 1 tay)"
+    : p.sweepJob
+      ? "Đang quét ngưỡng…"
+      : online
+        ? (p.cal.calibrated ? `Đã chốt Max Deep ${(p.cal.maxDeepDelta * TICKS_TO_DEG).toFixed(1)}°` : `${p.port} đang truyền 50Hz`)
+        : (p.port ? `${p.port} chờ tín hiệu` : "Chế độ Bàn phím");
+  return [`badge ${cls}`, txt];
+}
+
 function renderDeck() {
   const deck = $("#calibDeck");
   if (deck.hidden) return;
@@ -1521,14 +1572,7 @@ function renderDeck() {
     const disabledLane = laneMode === "solo" && p.i === 1;
     const online = p.ch.live;
     const maxDeg = (p.cal.maxDeepDelta * TICKS_TO_DEG).toFixed(1);
-    const badgeCls = p.sweepJob ? "live" : (online && p.cal.calibrated ? "ok" : "");
-    const badgeTxt = disabledLane
-      ? "Đang tắt (Chế độ 1 tay)"
-      : p.sweepJob
-        ? "Đang quét ngưỡng…"
-        : online
-          ? (p.cal.calibrated ? `Đã chốt Max Deep ${maxDeg}°` : `${p.port} đang truyền 50Hz`)
-          : (p.port ? `${p.port} chờ tín hiệu` : "Chế độ Bàn phím");
+    const [badgeCls, badgeTxt] = deckBadge(p);
 
     let bannerHtml = "";
     if (p.sweepJob) {
@@ -1549,7 +1593,7 @@ function renderDeck() {
         <div class="card-top">
           <div class="card-title" style="color:${p.color}">
             <span>${esc(p.name)}</span>
-            <span class="badge ${badgeCls}" data-live-badge="${p.i}">${esc(badgeTxt)}</span>
+            <span class="${badgeCls}" data-live-badge="${p.i}">${esc(badgeTxt)}</span>
           </div>
           <div class="config-row">
             <button type="button" class="inv-chip ${p.cal.invDepth ? "on" : ""}" data-act="inv" data-i="${p.i}" data-field="invDepth">⇄ Đảo Sâu</button>
@@ -1635,15 +1679,22 @@ function updateLiveMetersOnly() {
     gf.style.width = `${Math.round(p.ch.grip * 100)}%`;
     gv.textContent = `${p.reeling ? "⏫ THU CẦN" : (p.closed ? "ĐANG KẸP" : "THẢ CÂU")} (${Math.round(p.ch.grip * 100)}%)`;
 
-    // Enable buttons as soon as first SSE packet arrives
-    if (p.ch.live) {
-      document.querySelectorAll(`[data-i="${p.i}"][disabled]`).forEach(btn => { btn.disabled = false; });
-    }
+    // Buttons & badge follow the live signal both ways (first SSE packet arrives / signal lost)
+    ["oneTouchZero", "lockSurf", "lockDeep", "autoSweep"].forEach(act => {
+      $(`[data-act="${act}"][data-i="${p.i}"]`).disabled = !p.ch.live;
+    });
+    const badge = $(`[data-live-badge="${p.i}"]`);
+    const [cls, txt] = deckBadge(p);
+    if (badge.className !== cls) badge.className = cls;
+    if (badge.textContent !== txt) badge.textContent = txt;
   });
 }
 
 /* ---------------- UI Event Wiring ---------------- */
-$("#startBtn").addEventListener("click", startMatch);
+$("#startBtn").addEventListener("click", () => {
+  startMatch();
+  $("#startBtn").blur(); // Giữ focus thì phím Space giữa ván sẽ bấm lại nút và xóa điểm
+});
 $("#toggleCalPanelBtn").addEventListener("click", () => {
   const deck = $("#calibDeck");
   deck.hidden = !deck.hidden;
@@ -1735,6 +1786,10 @@ let meterTick = 0;
 function frame(now) {
   const dt = Math.min(0.05, Math.max(0.001, (now - prevNow) / 1000));
   prevNow = now;
+  if (!gameVisible()) { // Studio đang mở tab khác: dừng ván thay vì chạy ngầm
+    requestAnimationFrame(frame);
+    return;
+  }
   stepSimulation(dt, now);
   renderScene(now);
   if (++meterTick % 3 === 0) updateLiveMetersOnly();

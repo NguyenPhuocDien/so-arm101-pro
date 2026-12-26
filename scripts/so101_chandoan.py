@@ -19,6 +19,12 @@ def signed(value, bit):
     return -(value & ((1 << bit) - 1)) if value & (1 << bit) else value
 
 
+def spread_ticks(values):
+    """Độ chênh lớn nhất, coi 4095 -> 0 là 1 tick chứ không phải 4095."""
+    rel = [((v - values[0] + 2048) % 4096) - 2048 for v in values]
+    return max(rel) - min(rel)
+
+
 class Bus:
     def __init__(self, port_name):
         import scservo_sdk as scs
@@ -58,7 +64,7 @@ def static_test(bus, port_name, calib):
             continue
         pos = samples[-1]
         current[name] = pos
-        jitter = max(samples) - min(samples)
+        jitter = spread_ticks(samples)
         regs = {k: bus.read(motor, a, s) for k, a, s in [
             ("min", 9, 2), ("max", 11, 2), ("phase", 18, 1), ("offset", 31, 2),
             ("mode", 33, 1), ("torque", 40, 1), ("volt", 62, 1), ("temp", 63, 1), ("status", 65, 1)]}
@@ -115,7 +121,7 @@ def joint_test(bus, motor):
     hits = []
     for i in range(3):
         hits.append(steady(bus, motor, f"Lần {i + 1}: rời biên, rồi đẩy nhẹ tới chạm biên"))
-    spread = max(hits) - min(hits)
+    spread = spread_ticks(hits)
     print(f"tick={hits} chênh {spread} ->", "ĐẠT" if spread <= 25 else "PHẦN CỨNG: horn/ốc lỏng, rơ hoặc cảm biến")
 
     print("\n--- Thử 2: quay đúng 90° (đo bằng ê-ke) ---")
@@ -150,6 +156,8 @@ def joint_test(bus, motor):
 
 
 if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")  # cp1252 khi chuyển hướng ra file sẽ lỗi giữa chừng
     args = sys.argv[1:]
     if not args:
         raise SystemExit(__doc__)

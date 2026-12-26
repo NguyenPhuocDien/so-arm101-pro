@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import struct
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -81,15 +82,17 @@ def _set_sram_torque_limit(bus: FeetechRawBus, sid: int, limit_0_1000: int) -> N
 
 def _unlock_servo_eeprom_limits(bus: FeetechRawBus, sid: int, phase: int | None = None) -> None:
     bus.set_torque(sid, False)
-    bus._transact(sid, INST_WRITE, bytes([ADDR_EEPROM_LOCK, 0]))
-    time.sleep(0.01)
-    bus._transact(sid, INST_WRITE, bytes([ADDR_MIN_LIMIT]) + struct.pack("<HH", 0, 4095))
-    time.sleep(0.015)
-    if phase is not None and (phase & 0x10):
-        bus._transact(sid, INST_WRITE, bytes([ADDR_PHASE, phase & ~0x10]))
+    try:
+        bus._transact(sid, INST_WRITE, bytes([ADDR_EEPROM_LOCK, 0]))
+        time.sleep(0.01)
+        bus._transact(sid, INST_WRITE, bytes([ADDR_MIN_LIMIT]) + struct.pack("<HH", 0, 4095))
         time.sleep(0.015)
-    bus._transact(sid, INST_WRITE, bytes([ADDR_EEPROM_LOCK, 1]))
-    time.sleep(0.01)
+        if phase is not None and (phase & 0x10):
+            bus._transact(sid, INST_WRITE, bytes([ADDR_PHASE, phase & ~0x10]))
+            time.sleep(0.015)
+    finally:
+        bus._transact(sid, INST_WRITE, bytes([ADDR_EEPROM_LOCK, 1]))
+        time.sleep(0.01)
 
 
 def _smooth_ticks(bus: FeetechRawBus, sid: int, start_t: int, goal_t: int, duration_s: float = 0.42, steps: int = 12) -> None:
@@ -124,7 +127,7 @@ def run_gimbal_check_on_bus(
             if st is None:
                 fails += 1
             else:
-                samples.append(_decode_signed_mag(int(st["pos_ticks"]), 15))
+                samples.append(int(st["pos_ticks"]))
                 last_state = st
             time.sleep(0.003)
 
@@ -143,7 +146,9 @@ def run_gimbal_check_on_bus(
 
         pos_t = samples[-1]
         start_ticks[sid] = pos_t
-        jitter = max(samples) - min(samples)
+        # Wrap-safe: 4095 <-> 0 is a 1-tick step, not 4095 ticks of noise
+        rel = [((s - samples[0] + 2048) % 4096) - 2048 for s in samples]
+        jitter = max(rel) - min(rel)
         min_lim = _read_u16(bus, sid, ADDR_MIN_LIMIT)
         max_lim = _read_u16(bus, sid, ADDR_MAX_LIMIT)
         off_raw = _read_u16(bus, sid, ADDR_HOMING_OFFSET)
@@ -162,12 +167,21 @@ def run_gimbal_check_on_bus(
         needs_phase_fix = phase is not None and bool(phase & 0x10)
         if unlock_clamped_eeprom and (0 < span_ticks < 950 or not (min_l <= pos_t <= max_l) or needs_phase_fix):
             _unlock_servo_eeprom_limits(bus, sid, phase=phase)
-            min_l = _read_u16(bus, sid, ADDR_MIN_LIMIT) or 0
-            max_l = _read_u16(bus, sid, ADDR_MAX_LIMIT) or 4095
-            phase = _read_u8(bus, sid, ADDR_PHASE)
+            new_min = _read_u16(bus, sid, ADDR_MIN_LIMIT)
+            new_max = _read_u16(bus, sid, ADDR_MAX_LIMIT)
+            new_phase = _read_u8(bus, sid, ADDR_PHASE)
+            min_l = new_min if new_min is not None else min_l
+            max_l = new_max if new_max is not None else max_l
+            phase = new_phase if new_phase is not None else phase
+            # Clearing Phase bit 4 changes how the position is reported: the old start tick is no longer valid
+            st = bus.read_servo_state(sid)
+            if st is not None:
+                last_state = st
+                pos_t = int(st["pos_ticks"])
+                start_ticks[sid] = pos_t
             span_ticks = max_l - min_l
             span_deg = round(span_ticks / TICKS_PER_DEG, 1)
-            eeprom_unlocked_now = True
+            eeprom_unlocked_now = (new_min, new_max) == (0, 4095)
 
         volt_v = float(last_state["voltage_v"])
         temp_c = int(last_state["temperature_c"])
@@ -178,6 +192,8 @@ def run_gimbal_check_on_bus(
 
         if fails > 0:
             issues.append(f"Mất {fails}/40 gói đọc (lỏng giắc hoặc nhiễu dây)")
+        if unlock_clamped_eeprom and not eeprom_unlocked_now and 0 < span_ticks < 950:
+            issues.append("Ghi mở khóa giới hạn EEPROM không thành công")
         if hw_status:
             issues.append(f"Cờ lỗi phần cứng servo = {hw_status}")
         if jitter > 5:
@@ -224,7 +240,15 @@ def run_gimbal_check_on_bus(
 
     # ---------------- PHASE 2: ACTIVE SOFT-TORQUE BALANCE & MICRO-SWEEP ----------------
     ran_active = False
-    if active_sweep and detected_role == "follower_12v" and len(start_ticks) == 6:
+    want_active = active_sweep and detected_role == "follower_12v" and len(start_ticks) == 6
+    if want_active:
+        # Torque ON outside the limits makes the servo drive itself back to the limit: never energise then
+        for item in report_joints:
+            pos_t, min_l, max_l = item["pos_ticks"], item["eeprom_min"], item["eeprom_max"]
+            if not (0 <= pos_t <= 4095) or (max_l > min_l and not (min_l - 25 <= pos_t <= max_l + 25)):
+                item["_warnings"].append("Bỏ qua test nhích cả tay vì khớp này đang ở ngoài giới hạn")
+                want_active = False
+    if want_active:
         ran_active = True
         step_ticks = max(45, int(round(sweep_deg * TICKS_PER_DEG)))
         try:
@@ -240,13 +264,17 @@ def run_gimbal_check_on_bus(
                 sid = int(item["id"])
                 origin = start_ticks[sid]
                 min_l, max_l = int(item["eeprom_min"]), int(item["eeprom_max"])
+                if max_l <= min_l:  # 0/0 = no limit set
+                    min_l, max_l = 0, 4095
 
                 # 1. Measure static gravity hold load ("Gimbal Balance")
                 st_hold = bus.read_servo_state(sid)
-                hold_load = abs(int(st_hold["load"])) if st_hold else 0
-                hold_pct = round(hold_load / 10.0, 1)  # 1000 = 100%
+                hold_pct = round(abs(int(st_hold["load"])) / 10.0, 1) if st_hold else None  # 1000 = 100%
                 item["hold_load_pct"] = hold_pct
-                if hold_pct < 18.0:
+                if hold_pct is None:
+                    item["balance_label"] = "Không đo được"
+                    item["_issues"].append("Mất gói khi đo tải giữ tĩnh")
+                elif hold_pct < 18.0:
                     item["balance_label"] = "Cân bằng tốt"
                 elif hold_pct < 38.0:
                     item["balance_label"] = "Tải trung bình"
@@ -267,30 +295,32 @@ def run_gimbal_check_on_bus(
                 _smooth_ticks(bus, sid, origin, target_a, duration_s=0.38, steps=10)
                 time.sleep(0.18)
                 st_a = bus.read_servo_state(sid)
-                reached_a = int(st_a["pos_ticks"]) if st_a else origin
-                track_err_t = abs(target_a - reached_a)
-                track_err_deg = round(track_err_t / TICKS_PER_DEG, 2)
+                reached_a = int(st_a["pos_ticks"]) if st_a else target_a
+                track_err_deg = round(abs(target_a - reached_a) / TICKS_PER_DEG, 2) if st_a else None
                 item["tracking_err_deg"] = track_err_deg
 
                 # Return smoothly to exact origin and measure repeatability / backlash
                 _smooth_ticks(bus, sid, reached_a, origin, duration_s=0.38, steps=10)
                 time.sleep(0.20)
                 st_ret = bus.read_servo_state(sid)
-                ret_t = int(st_ret["pos_ticks"]) if st_ret else origin
-                ret_err_t = abs(ret_t - origin)
-                ret_err_deg = round(ret_err_t / TICKS_PER_DEG, 2)
+                ret_err_deg = round(abs(int(st_ret["pos_ticks"]) - origin) / TICKS_PER_DEG, 2) if st_ret else None
                 item["return_err_deg"] = ret_err_deg
 
-                if track_err_deg > 4.0:
+                if track_err_deg is None or ret_err_deg is None:
+                    item["_issues"].append("Mất gói khi đo sai số nhích cơ khí")
+                if track_err_deg is not None and track_err_deg > 4.0:
                     item["_issues"].append(f"Không đạt góc mục tiêu (lệch {track_err_deg}° — kẹt cơ khí, vướng dây hoặc chạm cữ)")
-                if ret_err_deg > 2.2:
+                if ret_err_deg is not None and ret_err_deg > 2.2:
                     item["_warnings"].append(f"Độ rơ trả về {ret_err_deg}° (kiểm tra ốc giữ horn servo)")
         finally:
             # Restore standard SRAM torque limits (500 on gripper for safety, 1000 on body)
-            for sid in range(1, 7):
-                _set_sram_torque_limit(bus, sid, 500 if sid == 6 else 1000)
-                if sid in start_ticks:
-                    bus.write_goal_position_ticks(sid, start_ticks[sid])
+            try:
+                for sid in range(1, 7):
+                    if sid in start_ticks:
+                        bus.write_goal_position_ticks(sid, start_ticks[sid])
+            finally:
+                for sid in range(1, 7):
+                    _set_sram_torque_limit(bus, sid, 500 if sid == 6 else 1000)
 
     # ---------------- PHASE 3: FINALIZE GRADES ----------------
     overall = "pass"
@@ -347,6 +377,8 @@ def run_gimbal_check_port(
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")  # cp1252 khi chuyển hướng ra file sẽ lỗi giữa chừng
     ap = argparse.ArgumentParser(description="SO-ARM101 Pro — Tu kiem tra 6 khop kieu Gimbal DJI RS3/RS4")
     ap.add_argument("port", help="Cong COM can kiem tra (VD: COM11, COM12, COM13)")
     ap.add_argument("--static-only", action="store_true", help="Chi do tinh, khong nhich thu co khi")
@@ -360,7 +392,7 @@ def main() -> None:
         unlock_clamped_eeprom=args.unlock_limits,
     )
 
-    role_vi = "Follower 12V" if res["detected_role"] == "follower_12v" else "Leader 5V"
+    role_vi = {"follower_12v": "Follower 12V", "leader_5v": "Leader 5V"}.get(res["detected_role"], "Khong ro vai tro")
     print(f"\n=== KET QUA TU KIEM TRA 6 KHOP ({res['port']} · {role_vi} · {res['avg_voltage_v']}V) ===")
     print(f"Che do nhich co khi (±8 deg, luc mem 26%): {'DA CHAY' if res['active_sweep_ran'] else 'BO QUA (chi do tinh)'}")
     print("-" * 96)
@@ -369,7 +401,7 @@ def main() -> None:
             print(f"[{j['grade_text']:<8}] {j['label']:<15} | {j['summary']}")
             continue
         act_str = (
-            f"tai={j['hold_load_pct']:4.1f}% ({j['balance_label']}) | bam={j['tracking_err_deg'] if j['tracking_err_deg'] is not None else '-'}° | ro={j['return_err_deg'] if j['return_err_deg'] is not None else '-'}°"
+            f"tai={j['hold_load_pct'] if j['hold_load_pct'] is not None else '-'}% ({j['balance_label']}) | bam={j['tracking_err_deg'] if j['tracking_err_deg'] is not None else '-'}° | ro={j['return_err_deg'] if j['return_err_deg'] is not None else '-'}°"
             if res["active_sweep_ran"]
             else f"EEPROM={j['eeprom_min']}..{j['eeprom_max']} ({j['eeprom_span_deg']}°)"
         )

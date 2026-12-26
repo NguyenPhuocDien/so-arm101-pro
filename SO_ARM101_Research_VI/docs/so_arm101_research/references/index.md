@@ -65,7 +65,7 @@
 - <https://github.com/huggingface/lerobot/blob/v0.4.4/src/lerobot/robots/so_follower/so_follower.py#L197>
 - <https://github.com/huggingface/lerobot/blob/v0.4.4/src/lerobot/scripts/lerobot_record.py#L394>
 - <https://github.com/huggingface/lerobot/blob/v0.4.4/src/lerobot/robots/so_follower/so_follower.py#L233>
-- <https://github.com/huggingface/lerobot/blob/v0.4.4/src/lerobot/teleoperators/so_leader/so_leader.py#L150>
+- <https://github.com/huggingface/lerobot/blob/v0.4.4/src/lerobot/teleoperators/so_leader/so_leader.py#L159>
 - <https://github.com/huggingface/lerobot/blob/v0.4.4/src/lerobot/robots/so_follower/config_so_follower.py#L25-L54>
 - <https://github.com/huggingface/lerobot/releases>
 - <https://github.com/huggingface/lerobot/blob/v0.7.1/pyproject.toml#L28>
@@ -103,7 +103,7 @@
 
 ## 11_DATA_COLLECTION_PROTOCOL
 
-- <https://github.com/huggingface/lerobot/blob/v0.4.4/src/lerobot/scripts/lerobot_record.py#L345>
+- <https://github.com/huggingface/lerobot/blob/v0.4.4/src/lerobot/scripts/lerobot_record.py#L348>
 - <https://github.com/huggingface/lerobot/blob/v0.4.4/src/lerobot/datasets/lerobot_dataset.py#L1189>
 
 ## 12_ROBOT_LEARNING_TAXONOMY

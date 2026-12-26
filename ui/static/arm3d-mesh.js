@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { STLLoader } from "./vendor/three/STLLoader.js";
+import { createLabWorld } from "./lab-world.js";
 
 const root = "/static/so101/";
 const jointNames = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"];
@@ -57,7 +58,7 @@ function labelSprite(text, color) {
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false, toneMapped: false }));
-  sprite.scale.set(0.15, 0.032, 1);
+  sprite.scale.set(0.1, 0.021, 1);
   sprite.renderOrder = 3;
   return sprite;
 }
@@ -113,120 +114,6 @@ function addClamp(group, floor) {
   group.add(body, knob);
 }
 
-function canvasTexture(width, height, paint) {
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  paint(canvas.getContext("2d"), width, height);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
-  return texture;
-}
-
-function buildStudio(scene) {
-  let seed = 7;
-  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647; // vân gỗ giống nhau mỗi lần mở
-
-  const wood = canvasTexture(1024, 640, (ctx, w, h) => {
-    ctx.fillStyle = "#4a2517";
-    ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 620; i++) {
-      const y = random() * h;
-      ctx.strokeStyle = random() > 0.5 ? `rgba(20,7,3,${0.1 + random() * 0.3})` : `rgba(160,90,52,${0.06 + random() * 0.18})`;
-      ctx.lineWidth = 0.6 + random() * 3;
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.bezierCurveTo(w * 0.33, y + random() * 22 - 11, w * 0.66, y + random() * 22 - 11, w, y + random() * 16 - 8);
-      ctx.stroke();
-    }
-  });
-  const table = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.85, 0.05), new THREE.MeshStandardMaterial({ map: wood, roughness: 0.34, metalness: 0.05 }));
-  table.position.set(0, 0.04, -0.026);
-  table.receiveShadow = true;
-  scene.add(table);
-
-  const matTexture = canvasTexture(1024, 620, (ctx, w, h) => {
-    ctx.fillStyle = "#0c2350";
-    ctx.beginPath();
-    ctx.roundRect(0, 0, w, h, 40);
-    ctx.fill();
-    ctx.strokeStyle = "#1f3d74";
-    ctx.lineWidth = 8;
-    ctx.stroke();
-    ctx.textAlign = "center";
-    ctx.fillStyle = "#c8e02c";
-    ctx.font = "700 118px system-ui";
-    ctx.fillText("SO-ARM101", w / 2, h * 0.68);
-    ctx.fillStyle = "#f3f6fb";
-    ctx.font = "700 70px system-ui";
-    ctx.fillText("AI ROBOTICS LAB", w / 2, h * 0.85);
-  });
-  const mat = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.206), new THREE.MeshStandardMaterial({ map: matTexture, roughness: 0.92, transparent: true }));
-  mat.position.set(-0.07, -0.13, 0.0006);
-  mat.receiveShadow = true;
-  scene.add(mat);
-
-  for (const [x, y] of [[-0.075, -0.125], [-0.047, -0.14]]) {
-    const ball = solid(new THREE.SphereGeometry(0.0155, 32, 24), 0xd3101b, 0.18);
-    ball.position.set(x, y, 0.0162);
-    scene.add(ball);
-  }
-  // Quả dâu nằm nghiêng trên thảm: thân tiện tròn, lá ở cuống, hạt li ti
-  const outline = [[0, -0.019], [0.006, -0.015], [0.012, -0.006], [0.0155, 0.004], [0.0145, 0.011], [0.009, 0.015], [0, 0.016]];
-  const strawberry = new THREE.Group();
-  strawberry.add(solid(new THREE.LatheGeometry(outline.map(([r, y]) => new THREE.Vector2(r, y)), 32), 0xd8202c, 0.28));
-  for (let i = 0; i < 6; i++) {
-    const leaf = solid(new THREE.ConeGeometry(0.004, 0.014, 8), 0x2f8a32);
-    const angle = i * Math.PI / 3;
-    leaf.position.set(Math.cos(angle) * 0.007, 0.0165, Math.sin(angle) * 0.007);
-    leaf.rotation.set(Math.sin(angle) * 1.35, 0, -Math.cos(angle) * 1.35);
-    strawberry.add(leaf);
-  }
-  for (let i = 0; i < 40; i++) {
-    const row = 1 + Math.floor(random() * 4), angle = random() * Math.PI * 2;
-    const seedDot = solid(new THREE.SphereGeometry(0.0008, 6, 6), 0xf2d35a, 0.4);
-    seedDot.position.set(Math.cos(angle) * outline[row][0], outline[row][1], Math.sin(angle) * outline[row][0]);
-    strawberry.add(seedDot);
-  }
-  strawberry.position.set(-0.185, -0.11, 0.0155);
-  strawberry.rotation.set(0.25, 0, 1.2);
-  scene.add(strawberry);
-  for (const [y, tilt] of [[-0.078, 0.06], [-0.093, -0.03]]) {
-    const pen = new THREE.Group();
-    const barrel = solid(new THREE.CylinderGeometry(0.0062, 0.0062, 0.14, 16), 0xeeeeea);
-    const cap = solid(new THREE.CylinderGeometry(0.0068, 0.0068, 0.034, 16), 0x15161a);
-    cap.position.y = 0.066;
-    const end = cap.clone();
-    end.position.y = -0.066;
-    pen.add(barrel, cap, end);
-    pen.rotation.z = Math.PI / 2 + tilt;
-    pen.position.set(-0.06, y, 0.007);
-    scene.add(pen);
-  }
-
-  const curtain = canvasTexture(2048, 512, (ctx, w, h) => {
-    for (let x = 0; x < w; x++) {
-      const a = x / w * Math.PI * 2;
-      const fold = Math.max(0, Math.sin(a * 46 + 2.4 * Math.sin(a * 7)));
-      const side = 0.5 + 0.5 * Math.cos(a * 2 - 0.9); // sáng hơn về một phía như ảnh chụp
-      const light = 0.18 + fold * (0.3 + 0.9 * side * side);
-      ctx.fillStyle = `rgb(${Math.round(4 + 8 * light)},${Math.round(8 + 72 * light)},${Math.round(14 + 140 * light)})`;
-      ctx.fillRect(x, 0, 1, h);
-    }
-    const shade = ctx.createLinearGradient(0, 0, 0, h);
-    shade.addColorStop(0, "rgba(0,0,0,0.1)");
-    shade.addColorStop(1, "rgba(0,0,0,0.55)");
-    ctx.fillStyle = shade;
-    ctx.fillRect(0, 0, w, h);
-  });
-  const backdrop = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.3, 3, 72, 1, true),
-    new THREE.MeshBasicMaterial({ map: curtain, side: THREE.BackSide, toneMapped: false }));
-  backdrop.rotation.x = Math.PI / 2;
-  backdrop.position.z = 0.4;
-  scene.add(backdrop);
-}
-
 async function loadArm(info) {
   const response = await fetchAsset(info.file);
   const robot = new DOMParser().parseFromString(await response.text(), "application/xml").documentElement;
@@ -279,7 +166,7 @@ async function loadArm(info) {
   robotRoot.add(baseRoot);
   group.add(robotRoot);
   const name = labelSprite(info.label, `#${info.accent.toString(16)}`);
-  name.position.set(0.01, -0.15, 0.004);
+  name.position.set(0.085, 0.02, 0.012);
   group.add(name);
 
   const ring = new THREE.LineLoop(
@@ -299,7 +186,7 @@ async function loadArm(info) {
   group.updateMatrixWorld(true);
   const floor = -new THREE.Box3().setFromObject(links.get("base_link")).min.z;
   addClamp(group, floor);
-  return { group, floor, joints, markers, name, x: info.x, y: info.y };
+  return { group, floor, joints, markers, name, x: info.x, y: info.y, gripper: links.get("gripper_link") };
 }
 
 export async function createDetailedScene(host) {
@@ -312,20 +199,20 @@ export async function createDetailedScene(host) {
   renderer.toneMappingExposure = 1.24;
   renderer.shadowMap.enabled = true;
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x05080d);
+  scene.background = new THREE.Color(0xc9ced4);
   const camera = new THREE.PerspectiveCamera(28, 1, 0.02, 12);
   camera.up.set(0, 0, 1);
-  buildStudio(scene);
+  const world = createLabWorld(scene);
 
-  scene.add(new THREE.HemisphereLight(0xeef3ff, 0x3a2a22, 1.25));
-  const key = new THREE.DirectionalLight(0xfff3e0, 2.9);
+  scene.add(new THREE.HemisphereLight(0xf4f7ff, 0x777066, 1.35));
+  const key = new THREE.DirectionalLight(0xfff3e0, 2.2);
   key.position.set(-0.8, -0.7, 1.3);
   key.castShadow = true;
   key.shadow.mapSize.set(1024, 1024);
   Object.assign(key.shadow.camera, { left: -0.77, right: 0.77, top: 0.68, bottom: -0.68, near: 0.15, far: 4 });
   key.shadow.normalBias = 0.0016;
   scene.add(key);
-  const rim = new THREE.DirectionalLight(0x8ecbff, 1.65);
+  const rim = new THREE.DirectionalLight(0x8ecbff, 0.8);
   rim.position.set(0.75, 0.6, 0.8);
   scene.add(rim);
   const fill = new THREE.DirectionalLight(0xc3d8f3, 0.87);
@@ -347,7 +234,52 @@ export async function createDetailedScene(host) {
   const target = new THREE.Vector3();
   const currentAxis = new THREE.Vector3();
 
+  /* Góc khớp (độ) để tâm kẹp follower tới điểm đích, mũi kẹp chúc xuống */
+  function solve(point, limits) {
+    const model = models.follower;
+    const joints = jointNames.slice(0, 4).map(name => model.joints.get(name));
+    const bounds = joints.map((joint, i) => {
+      const [lo, hi] = limits?.[jointNames[i]] ?? [-180, 180];
+      return [Math.max(lo, THREE.MathUtils.radToDeg(joint.min)), Math.min(hi, THREE.MathUtils.radToDeg(joint.max))];
+    });
+    const saved = joints.map(joint => joint.revolute.quaternion.clone());
+    model.group.position.set(model.x, model.y, model.floor);
+    const tcp = new THREE.Vector3(), origin = new THREE.Vector3();
+    const goal = new THREE.Vector3(...point);
+    const cost = angles => {
+      angles.forEach((angle, i) => joints[i].revolute.quaternion.setFromAxisAngle(joints[i].axis, THREE.MathUtils.degToRad(angle)));
+      model.group.updateMatrixWorld(true);
+      tcp.copy(world.tcpLocal).applyMatrix4(model.gripper.matrixWorld);
+      model.gripper.getWorldPosition(origin);
+      const down = origin.sub(tcp).normalize().z; // 1 = mũi kẹp chỉ thẳng xuống
+      return { total: tcp.distanceTo(goal) + 0.012 * (1 - down), miss: tcp.distanceTo(goal) };
+    };
+    let best = null;
+    for (const start of [[0, -30, 30, 60], [0, 0, 0, 80], [0, 20, -20, 90], [0, -60, 70, 60]]) {
+      const angles = start.map((v, i) => THREE.MathUtils.clamp(v, ...bounds[i]));
+      let score = cost(angles).total;
+      for (let step = 24; step > 0.2; step /= 2) {
+        for (let moved = true, round = 0; moved && round < 30; round++) {
+          moved = false;
+          for (let i = 0; i < 4; i++) {
+            for (const sign of [1, -1]) {
+              const trial = angles.slice();
+              trial[i] = THREE.MathUtils.clamp(trial[i] + sign * step, ...bounds[i]);
+              const next = cost(trial).total;
+              if (next < score - 1e-7) { angles[i] = trial[i]; score = next; moved = true; }
+            }
+          }
+        }
+      }
+      if (!best || score < best.score) best = { score, angles, miss: cost(angles).miss };
+    }
+    joints.forEach((joint, i) => joint.revolute.quaternion.copy(saved[i]));
+    return best.miss < 0.012 ? best.angles.map(v => Math.round(v * 10) / 10) : null;
+  }
+
   return {
+    world,
+    solve,
     render({ roles, poses, selected, width, height, yaw, elevation, zoom }) {
       const size = `${width}x${height}`;
       if (size !== previousSize) {
@@ -361,7 +293,8 @@ export async function createDetailedScene(host) {
       const distance = fit / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / zoom;
       const heading = THREE.MathUtils.degToRad(yaw);
       const tilt = THREE.MathUtils.degToRad(Math.max(2, elevation));
-      target.set(two ? 0.01 : -0.11, 0.01, 0.15);
+      const focus = two ? { x: 0.01, y: 0.01 } : { x: models[roles[0]].x - 0.11, y: models[roles[0]].y };
+      target.set(focus.x, focus.y, 0.12);
       camera.position.set(Math.sin(heading) * Math.cos(tilt), -Math.cos(heading) * Math.cos(tilt), Math.sin(tilt)).multiplyScalar(distance);
       camera.position.add(target);
       camera.lookAt(target);
@@ -373,7 +306,7 @@ export async function createDetailedScene(host) {
         model.markers.visible = visible;
         if (!visible) continue;
         model.name.visible = roles.length > 1; // một tay: ô "Hiển thị" đã ghi tên, nhãn chỉ che vật
-        model.group.position.set(roles.length > 1 ? model.x : 0, roles.length > 1 ? model.y : 0, model.floor);
+        model.group.position.set(model.x, model.y, model.floor);
         jointNames.forEach((joint, i) => {
           const { axis, revolute, min, max } = model.joints.get(joint);
           const angle = i === 5
@@ -387,7 +320,15 @@ export async function createDetailedScene(host) {
         currentAxis.copy(selectedJoint.axis).applyQuaternion(q);
         model.markers.quaternion.setFromUnitVectors(worldZ, currentAxis);
       }
+      const follower = models.follower;
+      const jaw = follower.joints.get("gripper");
+      const opening = THREE.MathUtils.lerp(jaw.min, jaw.max, THREE.MathUtils.clamp((poses.follower?.[5] ?? 0) / 100, 0, 1));
+      const shown = follower.group.visible;
+      const { busy, minOpening } = world.step(shown ? follower.gripper : null, opening - jaw.min, performance.now());
+      // Đang kẹp vật thì ngàm dừng ở bề mặt vật, không xuyên qua
+      if (shown && minOpening !== null) jaw.revolute.quaternion.setFromAxisAngle(jaw.axis, Math.max(opening, jaw.min + minOpening));
       renderer.render(scene, camera);
+      return busy;
     },
   };
 }

@@ -1,5 +1,6 @@
 """12 offline probes. None of the values are motor commands."""
 import json
+import sys
 from pathlib import Path
 import numpy as np
 root=Path(__file__).resolve().parents[1]
@@ -39,6 +40,7 @@ def privileged(rgb,depth):
 def changed(pred1,pred2,target1,target2):
     return target1!=target2 and pred1==target1 and pred2==target2
 if __name__=='__main__':
+    sys.stdout.reconfigure(encoding='utf-8')
     K=np.array([[100.,0,1],[0,100.,1],[0,0,1]])
     x=np.eye(6)
     y=2*x

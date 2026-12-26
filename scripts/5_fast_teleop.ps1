@@ -4,7 +4,7 @@ param(
     [double]$Fps = 100,
     [double]$Alpha = 0.7,
     [double]$SoftStartS = 1.5,
-    [double]$MaxStepDeg = 0
+    [double]$MaxStepDeg = 2
 )
 
 $ErrorActionPreference = "Stop"
