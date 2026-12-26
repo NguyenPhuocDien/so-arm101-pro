@@ -6,11 +6,13 @@
   <title>SO-ARM101 Pro Studio</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/nav.css">
 </head>
 <body>
   <a class="skip-link" href="#jointRack">Chuyển tới bảng điều khiển khớp</a>
 
   <div class="workbench">
+    <nav class="site-nav" aria-label="Khu vực"><a href="/">Menu chính</a><a href="/device" aria-current="page">Điều khiển thiết bị</a><a href="/vla">Mô phỏng VLA</a><a href="/games">Trò chơi</a></nav>
     <!-- Top Instrument Bar -->
     <header class="topbar">
       <div class="identity">
@@ -160,8 +162,6 @@
         <div class="stage-bar">
           <div class="stage-tabs" role="tablist" aria-label="Chế độ khung nhìn">
             <button type="button" role="tab" aria-selected="true" data-act="stageTab" data-tab="threeD">Mô phỏng 3D</button>
-            <button type="button" role="tab" aria-selected="false" data-act="stageTab" data-tab="fishing">Câu cá Biển sâu</button>
-            <button type="button" role="tab" aria-selected="false" data-act="stageTab" data-tab="sortDuo">Xưởng phân loại 3D</button>
             <button type="button" role="tab" aria-selected="false" data-act="stageTab" data-tab="kinematics">Góc nhìn 2D</button>
             <button type="button" role="tab" aria-selected="false" data-act="stageTab" data-tab="camera">Camera quan sát</button>
           </div>
@@ -198,29 +198,6 @@
           </div>
           <div class="arm-3d-joints" id="arm3dJoints" aria-label="Chọn khớp để xem trục quay"></div>
           <p class="arm-3d-note">Kéo để xoay · Cuộn để thu phóng · Chọn J1–J6 để xem trục quay</p>
-        </div>
-
-        <!-- Deep-Sea Dual-Arm Fishing Game (Max Deep Threshold Calibration & High-Value Abyss Loot!) -->
-        <div class="viewport sort-duo-view" id="fishingView" hidden>
-          <div class="arm-3d-toolbar" style="justify-content:space-between;padding-bottom:8px;">
-            <span>🎣 Câu cá 2 tay robot: Đo ngưỡng <b>Max Biên Deep</b> từng tay cầm — đẩy càng sâu vật phẩm càng hiếm &amp; giá trị cao!</span>
-            <div class="btn-pair">
-              <a class="dock-btn" href="/fishing/" target="_blank" rel="noopener" style="text-decoration:none;">Mở toàn màn hình ↗</a>
-            </div>
-          </div>
-          <iframe id="fishingFrame" class="sort-duo-frame" style="min-height:460px;" title="Game Câu cá Biển sâu 2 tay cầm SO-ARM101"></iframe>
-        </div>
-
-        <!-- Sort Duo 3D Conveyor Simulation (Embedded directly from GitHub repo!) -->
-        <div class="viewport sort-duo-view" id="sortDuoView" hidden>
-          <div class="arm-3d-toolbar" style="justify-content:space-between;padding-bottom:8px;">
-            <span>Băng chuyền 3D SO-101: Chơi bằng bàn phím (<b>WASD + F</b> / <b>Phím mũi tên + Enter</b>) hoặc nối 2 tay Leader (<b>⚙ Điều khiển</b>)</span>
-            <div class="btn-pair">
-              <button type="button" class="dock-btn" data-act="importSortDuoSync">Đồng bộ mốc về Studio</button>
-              <a class="dock-btn" href="/sort-duo/" target="_blank" rel="noopener" style="text-decoration:none;">Mở toàn màn hình ↗</a>
-            </div>
-          </div>
-          <iframe id="sortDuoFrame" class="sort-duo-frame" title="Mô phỏng Xưởng phân loại Sort Duo 3D"></iframe>
         </div>
 
         <!-- Kinematic SVG Interactive Viewport -->
@@ -544,6 +521,10 @@
           <button type="button" class="btn-primary" data-act="sp041Sync" data-side="both">1. Sync cả hai tay</button>
           <button type="button" class="btn-primary" data-act="sp041Dir" data-side="both">2. Nhận chiều cả hai tay</button>
         </div>
+      </div>
+
+      <div class="autotest-controls">
+        <button type="button" class="btn-secondary" data-act="importSortDuoSync">Nhập mốc Sync đã lấy trong game Sort Duo</button>
       </div>
 
       <div class="autotest-controls" id="sp041Cards"></div>

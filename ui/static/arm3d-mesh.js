@@ -114,7 +114,7 @@ function addClamp(group, floor) {
   group.add(body, knob);
 }
 
-async function loadArm(info) {
+export async function loadArm(info) {
   const response = await fetchAsset(info.file);
   const robot = new DOMParser().parseFromString(await response.text(), "application/xml").documentElement;
   if (robot.localName !== "robot") throw new Error(`URDF không hợp lệ: ${info.file}.`);

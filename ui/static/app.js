@@ -55,8 +55,6 @@ const arm3dView = createArm3dView($("#arm3dCanvas"), {
 }, JOINTS);
 const stageViews = {
   threeD: $("#threeDView"),
-  fishing: $("#fishingView"),
-  sortDuo: $("#sortDuoView"),
   kinematics: $("#kinematicsView"),
   camera: $("#cameraView"),
 };
@@ -1169,7 +1167,6 @@ document.addEventListener("click", e => {
       targets.follower = {}; targets.leader = {};
       calibState = null;
       stopCalibPolling();
-      store.set("backend", b.dataset.value);
       const next = await api("/api/backend", { backend: b.dataset.value });
       render(next);
       if (next.backend !== "mock") refreshHardwareRoster();
@@ -1422,18 +1419,6 @@ document.addEventListener("click", e => {
       const tab = b.dataset.tab;
       $$('[data-act="stageTab"]').forEach(t => t.setAttribute("aria-selected", String(t === b)));
       Object.entries(stageViews).forEach(([name, view]) => { view.hidden = name !== tab; });
-      if (tab === "fishing") {
-        const fFrame = $("#fishingFrame");
-        if (fFrame && !fFrame.getAttribute("src")) fFrame.setAttribute("src", "/fishing/");
-      }
-      if (tab === "sortDuo") {
-        const frame = $("#sortDuoFrame");
-        if (frame && !frame.getAttribute("src")) frame.setAttribute("src", "/sort-duo/");
-      } else if (tab !== "fishing") {
-        // Auto-import any Sync profile captured while inside Sort Duo!
-        importSortDuoProfilesToStudio().catch(err => showFault(err.message));
-      }
-      ["#fishingFrame", "#sortDuoFrame"].forEach(id => $(id).contentWindow?.dispatchEvent(new Event("studio:visibility")));
       if (tab === "camera") snap();
       if (tab === "threeD") arm3dView.update(S, activeRole);
       return;
@@ -1540,7 +1525,7 @@ document.addEventListener("pointerdown", e => { staleGesture = Boolean(e.target.
 document.addEventListener("keydown", e => {
   // Space chỉ nhường cho ô gõ chữ, ô tích và danh sách chọn; nút bấm vẫn kích hoạt được bằng Enter
   const keepsSpace = e.target.closest?.('input[type="text"], input[type="checkbox"], textarea, select');
-  const spaceStops = e.key === " " && !keepsSpace && stageViews.fishing.hidden && stageViews.sortDuo.hidden;
+  const spaceStops = e.key === " " && !keepsSpace && !e.target.closest?.(".site-nav");
   if (e.key !== "Escape" && !spaceStops) {
     staleGesture = false;
     return;
@@ -1590,24 +1575,26 @@ $("#autotestRole").addEventListener("change", () => {
 });
 $("#calibRole").addEventListener("change", syncCalibPortOptions);
 
+/* ---------------- Rời trang thiết bị ---------------- */
+// Màn hình này bật Teleop thì cũng tắt khi rời đi, để tay không chạy tiếp ở nơi không còn nút dừng
+window.addEventListener("pagehide", () => {
+  if (S?.teleop_active) navigator.sendBeacon("/api/teleop", JSON.stringify({ enabled: false }));
+});
+window.addEventListener("beforeunload", e => {
+  if (S?.setup_pose_active || S?.boundary_progress || S?.one_click_progress || S?.calib_active) e.preventDefault();
+});
+
 /* ---------------- Boot ---------------- */
 (async function boot() {
   $("#powerOk").checked = store.get("powerOk", false);
   $("#powerOk").addEventListener("change", e => store.set("powerOk", e.target.checked));
   await refresh();
-  const saved = store.get("backend", null);
-  if (S && S.backend === "mock" && saved && saved !== "mock") {
-    try { render(await api("/api/backend", { backend: saved })); } catch {}
-  } else if (S) {
-    store.set("backend", S.backend);
-  }
+  // Không tự khôi phục backend thật của lần trước: chỉ kết nối phần cứng khi người vận hành bấm chọn
   try { ports = await api("/api/ports"); renderPortList(); } catch {}
-  if (S && S.backend !== "mock") refreshHardwareRoster();
   async function poll() {
     await refresh();
     const fast = Boolean(S?.one_click_progress || S?.setup_pose_active || S?.boundary_progress);
-    const inGame = !stageViews.fishing.hidden || !stageViews.sortDuo.hidden;
-    setTimeout(poll, fast ? 160 : inGame ? 2200 : stageViews.threeD.hidden ? 1200 : S?.backend === "observe" ? 125 : 450);
+    setTimeout(poll, fast ? 160 : stageViews.threeD.hidden ? 1200 : S?.backend === "observe" ? 125 : 450);
   }
   setTimeout(poll, 450);
 })();

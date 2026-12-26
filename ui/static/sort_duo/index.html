@@ -2,13 +2,16 @@
 <html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Sort Duo • Xưởng phân loại</title>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="/static/nav.css">
+<style>body{grid-template-rows:auto 1fr}body>.site-nav{justify-self:stretch;align-self:start}main{width:min(96vw,138vh,1520px)}</style>
 <script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script>
+<nav class="site-nav" aria-label="Khu vực"><a href="/games">← Danh sách game</a><a href="/">Menu chính</a><span class="nav-note" id="inputMode" role="status">Chế độ: Bàn phím</span><button type="button" id="connectReal" hidden></button></nav>
 <main>
 <header><strong><i>❯❯</i> SORT <em>DUO</em></strong><span>XƯỞNG PHÂN LOẠI</span><button id="reference">Xem tư thế Sync</button><button id="settings" style="margin-left:0">⚙　Điều khiển</button></header>
 <section>
 <canvas id="world" width="1440" height="804" aria-label="Băng chuyền 3D và hai tay gắp SO-101"></canvas>
 <canvas id="hud" width="1440" height="804"></canvas>
-<div id="action"><b id="message"></b><button id="start">▶　Bắt đầu</button></div>
+<div id="action"><b id="message"></b><button id="start" disabled>▶　Bắt đầu</button></div>
 </section>
 <footer><div><b>01</b> <span id="left"></span></div><small>Đúng +1　·　Sai 0</small><div><b>02</b> <span id="right"></span></div></footer>
 <dialog><h2>Điều khiển tay gắp</h2>

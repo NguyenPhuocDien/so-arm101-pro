@@ -116,7 +116,8 @@ const players = [0, 1].map(i => ({
   short: i === 0 ? "XANH" : "CAM",
   color: i === 0 ? "#31adff" : "#ff8637",
   accent: i === 0 ? "#bae6fd" : "#fed7aa",
-  port: store.get(`port.${i}`, ""),
+  port: "",
+  savedPort: store.get(`port.${i}`, ""),
   depthAxis: store.get(`depthAxis.${i}`, "reach23"),
   cal: { ...defaultCalibration(), ...(store.get(`cal.${i}`, {}) || {}) },
   stream: null,
@@ -459,12 +460,23 @@ function connectPort(p, portName) {
   }
   closeStream(p);
   p.port = portName;
+  p.savedPort = portName;
   p.lastRx = -1e9;
   store.set(`port.${p.i}`, portName);
   loadPortCal(p, portName);
   openStream(p);
+  updateMode();
   renderDeck();
 }
+
+function updateMode() {
+  const real = players.filter(p => p.port).map(p => p.port);
+  $("#inputMode").textContent = real.length ? `Chế độ: Tay thật (${real.join(", ")})` : "Chế độ: Bàn phím";
+  $("#connectReal").hidden = real.length > 0;
+}
+$("#connectReal").textContent = "Kết nối tay thật";
+$("#connectReal").hidden = false;
+$("#connectReal").addEventListener("click", () => { $("#connectReal").blur(); discoverPorts(); });
 
 async function discoverPorts() {
   try {
@@ -492,6 +504,8 @@ async function discoverPorts() {
   players.forEach((p, idx) => {
     if (p.port && portNames.includes(p.port)) {
       if (!p.stream) connectPort(p, p.port);
+    } else if (!p.port && p.savedPort && portNames.includes(p.savedPort) && players[1 - idx].port !== p.savedPort) {
+      connectPort(p, p.savedPort);
     } else if (!p.port && leaders[idx] && players[1 - idx].port !== leaders[idx]) {
       connectPort(p, leaders[idx]);
     }
@@ -1797,5 +1811,4 @@ function frame(now) {
 }
 
 renderDeck();
-discoverPorts();
 requestAnimationFrame(frame);

@@ -28,8 +28,10 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import serial.tools.list_ports
+import vla_model
 from feetech_raw_driver import ADDR_GOAL_POSITION, ADDR_TORQUE_ENABLE, INST_READ, INST_WRITE, FeetechRawBus
 from so101_boundary_sync import build_reference, plan_boundary_sync, run_boundary_sync
 from so101_ronin_autotune import (
@@ -65,6 +67,16 @@ from so101_sp041_sync import (
 UI_HTML_PATH = Path(__file__).parent / "index.html"
 STATIC_DIR = (Path(__file__).parent / "static").resolve()
 CONFIG_PATH = ROOT / "mcp_server" / "config.json"
+
+# Ba khu vực của Web UI, mỗi khu một trang riêng nên rời trang là dọn sạch vòng lặp và listener
+PAGES = {
+    "/": "home.html",
+    "/device": "index.html", "/device/": "index.html",
+    "/vla": "vla.html", "/vla/": "vla.html",
+    "/games": "games.html", "/games/": "games.html",
+}
+GAMES = {"/games/fishing": "fishing", "/games/sort-duo": "sort_duo"}
+MOVED = {"/fishing": "/games/fishing", "/sort-duo": "/games/sort-duo"}
 
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -2739,6 +2751,21 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _send_file(self, path: Path, content_type: str) -> None:
+        data = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _redirect(self, location: str) -> None:
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def _read_body(self) -> dict[str, Any]:
         ln = int(self.headers.get("Content-Length", "0"))
         if not 0 <= ln <= MAX_BODY_BYTES:
@@ -2773,52 +2800,30 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_get(self) -> None:
         parsed = urlparse(self.path)
-        if parsed.path in ("/", "/index.html"):
-            html = UI_HTML_PATH.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(html)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(html)
+        if parsed.path in PAGES:
+            self._send_file(UI_HTML_PATH.parent / PAGES[parsed.path], "text/html; charset=utf-8")
             return
-        if parsed.path == "/fishing":
-            self.send_response(302)
-            self.send_header("Location", "/fishing/")
-            self.end_headers()
+        if parsed.path == "/index.html":
+            self._redirect("/device")
             return
-        if parsed.path == "/fishing/" or parsed.path.startswith("/fishing/"):
-            rel = parsed.path[len("/fishing/") :] or "index.html"
-            target = _static_file(STATIC_DIR / "fishing", rel)
-            if target is None:
-                self._send_json({"error": "Not found"}, 404)
+        for old, new in MOVED.items():  # Đường dẫn cũ: chuyển sang vị trí mới, giữ phần đuôi và query
+            if parsed.path == old or parsed.path.startswith(old + "/"):
+                rest = parsed.path[len(old) :] or "/"
+                self._redirect(new + rest + (f"?{parsed.query}" if parsed.query else ""))
                 return
-            data = target.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", CONTENT_TYPES.get(target.suffix.lower(), "application/octet-stream"))
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
-            return
-        if parsed.path == "/sort-duo":
-            self.send_response(302)
-            self.send_header("Location", "/sort-duo/")
-            self.end_headers()
-            return
-        if parsed.path == "/sort-duo/" or parsed.path.startswith("/sort-duo/"):
-            rel = parsed.path[len("/sort-duo/") :] or "index.html"
-            target = _static_file(STATIC_DIR / "sort_duo", rel)
-            if target is None:
-                self._send_json({"error": "Not found"}, 404)
+        for prefix, folder in GAMES.items():
+            if parsed.path == prefix:
+                self._redirect(prefix + "/")  # Game dùng đường dẫn tương đối nên cần dấu / cuối
                 return
-            data = target.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", CONTENT_TYPES.get(target.suffix.lower(), "application/octet-stream"))
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
+            if parsed.path.startswith(prefix + "/"):
+                target = _static_file(STATIC_DIR / folder, parsed.path[len(prefix) + 1 :] or "index.html")
+                if target is None:
+                    self._send_json({"error": "Not found"}, 404)
+                    return
+                self._send_file(target, CONTENT_TYPES.get(target.suffix.lower(), "application/octet-stream"))
+                return
+        if parsed.path == "/api/vla/config":
+            self._send_json(vla_model.config())
             return
         if parsed.path == "/ports":
             usb_names = [p["device"] for p in scan_usb_ports()["usb_ports"]]
@@ -2940,6 +2945,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(STATE.emergency_stop())
                 return
             body = self._read_body()
+            if self.path == "/api/vla/act":  # Chỉ hỏi model, không đụng tới STATE hay cổng COM
+                try:
+                    self._send_json(vla_model.act(body))
+                except vla_model.VlaError as e:
+                    self._send_json({"error": str(e)}, e.status)
+                return
             if self.path == "/api/backend":
                 self._send_json(STATE.set_backend(body.get("backend", "mock")))
             elif self.path == "/api/connect":

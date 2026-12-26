@@ -194,13 +194,26 @@ function listen(p){
   if(p.history.length>5)p.history.shift()
  }
 }
-function connect(p,name){
+const offered=p=>p.saved&&!p.port&&!players.some(o=>o.port===p.saved)
+function updateMode(){
+ const real=players.filter(p=>p.port).map(p=>p.port)
+ $('#inputMode').textContent=real.length?'Chế độ: Tay thật ('+real.join(', ')+')':'Chế độ: Bàn phím'
+ const waiting=players.filter(offered).map(p=>p.saved)
+ $('#connectReal').hidden=!waiting.length
+ $('#connectReal').textContent='Kết nối tay thật đã lưu ('+waiting.join(', ')+')'
+}
+$('#connectReal').onclick=()=>{
+ for(const p of players)if(offered(p)){p.select.add(new Option(p.saved,p.saved));p.select.value=p.saved;connect(p,p.saved)}
+ $('#connectReal').blur()
+}
+function connect(p,name,remember=true){
  p.stream?.close();p.stream=null
  p.port=name;p.last=-Infinity;p.closed=null;p.raw=null;p.first=null;p.note='';p.history=[]
  p.cal=JSON.parse(localStorage.getItem('six:'+p.i+':'+name)||'null')
- localStorage.setItem('port'+p.i,name)
+ if(remember){p.saved=name;localStorage.setItem('port'+p.i,name)}
  listen(p)
  status(p)
+ updateMode()
 }
 function calibrate(group,second){
  try{
@@ -238,7 +251,9 @@ for(const p of players){
  }
  row.querySelectorAll('button').forEach((btn,j)=>btn.onclick=()=>calibrate([p],j===1))
  stage.pose(p)
- connect(p,localStorage.getItem('port'+p.i)||'')
+ p.select.add(new Option('Bàn phím',''))
+ p.saved=localStorage.getItem('port'+p.i)||''
+ connect(p,'',false)
 }
 function scan(){
  const source=new EventSource('/ports')

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mô phỏng VLA · SO-ARM101</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/nav.css">
+</head>
+<body class="vla-page">
+  <nav class="site-nav" aria-label="Khu vực"><a href="/">Menu chính</a><a href="/device">Điều khiển thiết bị</a><a href="/vla" aria-current="page">Mô phỏng VLA</a><a href="/games">Trò chơi</a><span class="nav-note">Chỉ chạy trên tay ảo</span></nav>
+  <main class="page">
+    <h1>Mô phỏng VLA</h1>
+    <p class="muted">Quan sát → chỉ dẫn → hành động → quan sát lại. Hành động ở đây không bao giờ gửi tới tay thật.</p>
+    <div class="vla-layout">
+      <section class="panel" aria-label="Cảnh mô phỏng">
+        <div class="scene"><canvas id="scene" width="960" height="480" aria-label="Tay robot ảo, khối đỏ và khối xanh, nhìn từ trên và từ bên"></canvas></div>
+        <div class="view-labels"><span>Nhìn từ trên (lên = +x, trái = +y)</span><span>Nhìn từ bên (phải = +x, lên = +z)</span></div>
+        <p class="muted" id="simInfo" role="status">Đang nạp mô hình SO-101…</p>
+        <details class="seen"><summary>Ảnh đã đưa vào bước hiện tại</summary><img id="seen" alt="Ảnh quan sát của bước gần nhất" hidden></details>
+      </section>
+      <section class="panel" aria-label="Chỉ dẫn và trạng thái">
+        <label class="row">Bộ điều khiển
+          <select id="policy"><option value="demo">Demo (xác định)</option><option value="model" disabled>Model Claude</option></select>
+        </label>
+        <p class="mode-note" id="modeNote"></p>
+        <label for="prompt"><b>Chỉ dẫn</b></label>
+        <textarea id="prompt" maxlength="500">Đưa đầu kẹp đến khối màu đỏ</textarea>
+        <div class="row" id="samples"></div>
+        <div class="row">
+          <button type="button" class="run" id="run" disabled>Chạy</button>
+          <button type="button" class="stop" id="stop" disabled>Dừng (Esc)</button>
+          <button type="button" id="reset" disabled>Reset</button>
+          <label>Tối đa <input type="number" id="maxSteps" min="1" max="60" value="30"> bước</label>
+        </div>
+        <span class="badge" id="badge" data-status="idle">Sẵn sàng</span>
+        <p id="message" role="status" aria-live="polite"></p>
+        <div><b>Prompt đang chạy</b><div id="activePrompt" class="muted">—</div></div>
+        <div><b>Hành động gần nhất</b> <span class="muted">(mm; x ra trước, y sang trái, z lên; tối đa ±30 mỗi bước)</span><code class="action" id="lastAction">—</code></div>
+      </section>
+    </div>
+  </main>
+  <script type="importmap">{"imports":{"three":"/static/vendor/three/three.module.min.js"}}</script>
+  <script type="module" src="/static/vla.js"></script>
+</body>
+</html>
