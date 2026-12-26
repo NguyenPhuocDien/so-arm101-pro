@@ -18,8 +18,11 @@ const PYTHON = path.join(ROOT, ".venv", "Scripts", "python.exe");
 const GROUPS = ["device", "games", "vla", "model", "streams"];
 const only = process.argv[2];
 if (!only) { // mỗi nhóm có server, trình duyệt và file ghi riêng
-  const codes = await Promise.all(GROUPS.map(g => new Promise(done =>
-    spawn(process.execPath, [fileURLToPath(import.meta.url), g], { stdio: "inherit" }).once("exit", done))));
+  const runGroup = g => new Promise(done =>
+    spawn(process.execPath, [fileURLToPath(import.meta.url), g], { stdio: "inherit" }).once("exit", done));
+  // streams đo thời gian dừng khẩn nên chạy riêng: năm trình duyệt cùng lúc thì số đo là của máy nghẽn, không phải của server
+  const codes = await Promise.all(GROUPS.filter(g => g !== "streams").map(runGroup));
+  codes.push(await runGroup("streams"));
   process.exit(codes.some(Boolean) ? 1 : 0);
 }
 if (!GROUPS.includes(only)) throw new Error("Nhóm phải là " + GROUPS.join(" | "));

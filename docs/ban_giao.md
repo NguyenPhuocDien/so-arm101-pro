@@ -64,7 +64,8 @@ Máy: i5-10500H, RTX 3060 Laptop, Windows 11, Edge 159. Tất cả là mô phỏ
 | Trạm thu: nhịp bị lỡ | 4 và 1 | 4 và 2 |
 
 - VLA Demo sau khi tách đạt 60/60 cảnh (seed 0 đến 59), trung vị 8 bước. Demo đọc thẳng tọa độ khối, nên con số này không nói gì về model.
-- Dừng khẩn khi hai game đang đọc tay: thường dưới 0,4 giây. Riêng lần đầu mở trang VLA có hai lần mất 1,1 giây khi máy bận, vì trình duyệt đứng lại để dựng cảnh 3D. Đã cho phần dựng cảnh chạy nền: lần treo dài nhất giảm từ khoảng 284 xuống 157 ms, và lần đo sau đó trên trang VLA là 517 ms. Nút trên web không thay được công tắc 12V.
+- Dừng khẩn khi hai game đang đọc tay, một trình duyệt: 50 đến 130 ms ở trang chủ và `/device`, 210 đến 370 ms ngay lúc vừa mở `/vla`. Server xử lý dưới 1 ms. Khi máy quá tải (năm trình duyệt cùng chạy), trình duyệt từng mất tới 2,5 giây. Tay giả nên chưa tính thời gian qua cổng COM. **Nút trên web không thay được công tắc 12V.**
+- Mở `/vla`: lần treo trang dài nhất giảm từ khoảng 284 xuống 157 ms (trung vị 5 lần, đo xen kẽ) nhờ dựng cảnh ở nền.
 - Độ lệch giờ ảnh và khớp: camera giả chụp đúng lúc được hỏi nên luôn ra 0. Phải đo bằng camera thật.
 
 ## Còn chờ
