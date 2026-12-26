@@ -3,3 +3,6 @@
 *.stl binary
 *.glb binary
 *.patch -text
+
+# Giong het ban chep trong components/, test so tung byte
+/src/so101_studio/** text eol=lf
