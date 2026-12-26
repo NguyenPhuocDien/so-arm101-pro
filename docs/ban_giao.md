@@ -27,9 +27,9 @@ Sơ đồ phụ thuộc, cách cập nhật một game và cách quay lại: [ki
 
 - **Reset trong mô phỏng** không còn chuyển sang tay thật và không mở COM.
 - **Cổng COM đang bận** được báo bằng câu rõ ràng ở Web UI, trò chơi, teleop, MCP và trạm thu.
-- **Trạm thu** có khung kiểm tra trước khi thu, và báo ngay sau mỗi lượt lượt đó có vào dataset không, vì sao. Có thêm lệnh đọc thử một batch ACT.
+- **Trạm thu** có khung kiểm tra trước khi thu, và báo ngay sau mỗi lượt lượt đó có vào dataset không, vì sao. Lượt mà video bị mất khung hình bị loại. Có thêm lệnh đọc thử một batch ACT.
 - **VLA** có cảnh theo seed, chạy lại đúng cảnh cũ, và nhận máy suy luận riêng.
-- Lệnh Python đổi tên: `so101.web.server` thành `so101_studio`, `so101.collection.*` thành `so101_data.*`, phần còn lại thành `so101_device.*`. Đường dẫn web, file `.bat`, `.ps1` và cấu hình MCP cũ giữ nguyên.
+- Lệnh Python đổi tên: `so101.web.server` thành `so101_studio`, `so101.collection.*` thành `so101_data.*`, phần còn lại thành `so101_device.*`. Đường dẫn web, file `.bat`, `.ps1` và cấu hình MCP trỏ tới `mcp_server/so101_pro_mcp.py` giữ nguyên. Cấu hình MCP dùng `-m so101.mcp_servers.arm` hoặc `.collector` phải đổi thành `-m so101_device.mcp_arm` hoặc `-m so101_data.mcp_collector`.
 
 ## Đã kiểm tra
 
@@ -38,9 +38,9 @@ Sơ đồ phụ thuộc, cách cập nhật một game và cách quay lại: [ki
 | Phần | Kết quả |
 |---|---|
 | Bản ghép | Hợp đồng 5/5, trình duyệt 30/30: URL cũ, mở thẳng và tải lại từng trang, không tự mở COM, VLA không gửi lệnh tới tay khi thiết bị ở chế độ thật |
-| Device | 11 test Python, 33 test màn hình |
+| Device | 12 test Python, 33 test màn hình |
 | Games | 3 test Python, 9 lượt chơi, 21 test màn hình |
-| VLA | 6 test Python, 11 test Demo, 6 test bộ điều khiển giả |
+| VLA | 6 test Python, 12 test Demo, 7 test bộ điều khiển giả |
 | Data | 6/6 bài, có một lượt đi hết đường: thu, build, kiểm tra, đọc một batch ACT |
 | Clone sạch | Cả bốn phần và bản ghép, trên cùng máy này |
 | Lối vào Windows | `6_launch_ui.ps1`, `THU_DATA.bat --sim`, `setup_web_env.ps1`, `setup_ai_env.ps1`, MCP cũ với `--mock` |
@@ -64,7 +64,7 @@ Máy: i5-10500H, RTX 3060 Laptop, Windows 11, Edge 159. Tất cả là mô phỏ
 | Trạm thu: nhịp bị lỡ | 4 và 1 | 4 và 2 |
 
 - VLA Demo sau khi tách đạt 60/60 cảnh (seed 0 đến 59), trung vị 8 bước. Demo đọc thẳng tọa độ khối, nên con số này không nói gì về model.
-- Dừng khẩn khi hai game đang đọc tay: trả lời trong 18 đến 390 ms.
+- Dừng khẩn khi hai game đang đọc tay: thường dưới 0,4 giây. Riêng lần đầu mở trang VLA có hai lần mất 1,1 giây khi máy bận, vì trình duyệt đứng lại để dựng cảnh 3D. Đã cho phần dựng cảnh chạy nền: lần treo dài nhất giảm từ khoảng 284 xuống 157 ms, và lần đo sau đó trên trang VLA là 517 ms. Nút trên web không thay được công tắc 12V.
 - Độ lệch giờ ảnh và khớp: camera giả chụp đúng lúc được hỏi nên luôn ra 0. Phải đo bằng camera thật.
 
 ## Còn chờ
@@ -76,4 +76,6 @@ Máy: i5-10500H, RTX 3060 Laptop, Windows 11, Edge 159. Tất cả là mô phỏ
 | Model thật | VLA mới chạy với API giả và máy suy luận giả. Mỗi bước gọi Claude có tính phí |
 | Máy Windows trắng | Cài từ đầu trên máy chưa có uv, Python, driver NVIDIA |
 
-Khi train thật, đừng chạy cùng job GPU khác: lần thử trước, GPU dùng chung nên mỗi bước (batch 8) mất khoảng 40 giây.
+Lịch sử của `so101-device` còn số hiệu chuẩn thật của tay (không có serial) trong `tests/config_base.json`. Muốn xóa thì phải viết lại lịch sử, nên làm trước khi mời người khác.
+
+Kế hoạch thu và train: [32_HUAN_LUYEN_SO101_2026.md](research/32_HUAN_LUYEN_SO101_2026.md). Khi train thật, đừng chạy cùng job GPU khác: lần thử trước, GPU dùng chung nên mỗi bước (batch 8) mất khoảng 40 giây.

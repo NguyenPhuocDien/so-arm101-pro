@@ -19,7 +19,7 @@ Repo này ghép các phần thành một sản phẩm. Mã của từng phần n
 | `src/so101_studio` | repo này | Trang chủ và phần ghép |
 | `config/`, `data/` | repo này | Cấu hình và dữ liệu của máy này |
 | `scripts/`, `*.bat` | repo này | Lệnh chạy và cài đặt |
-| `docs/` | repo này | [Kiến trúc và cách cập nhật](docs/kien_truc.md), [Web UI](docs/huong_dan_web_ui.md), [bàn giao](docs/ban_giao.md), nghiên cứu |
+| `docs/` | repo này | [Kiến trúc và cách cập nhật](docs/kien_truc.md), [Web UI](docs/huong_dan_web_ui.md), [bàn giao](docs/ban_giao.md), [huấn luyện](docs/research/32_HUAN_LUYEN_SO101_2026.md), nghiên cứu |
 
 > Lịch sử git của repo này vẫn chứa toàn bộ mã trước khi tách. Người chỉ làm một phần thì mời vào repo của phần đó, đừng mời vào đây.
 

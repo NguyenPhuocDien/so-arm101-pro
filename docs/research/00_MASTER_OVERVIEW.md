@@ -52,3 +52,4 @@ Bắt đầu 02 → 27 → 04 → 10 → 22. Sau đó đọc 13 → 17 → 18 �
 - [29 · Cách kiểm tra nguồn](29_REFERENCES.md)
 - [30 · Kiểm toán chéo lần hai, 26/12/2026](30_INDEPENDENT_AUDIT.md)
 - [31 · Điều gì cần xác minh tiếp?](31_OPEN_QUESTIONS.md)
+- [32 · Huấn luyện SO-ARM101 Pro: nên làm gì trước, thu bao nhiêu, chạy trên máy nào](32_HUAN_LUYEN_SO101_2026.md)

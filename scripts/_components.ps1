@@ -17,6 +17,9 @@ function Get-Components {
         if (-not (Test-Path (Join-Path $root "components\$name\pyproject.toml"))) {
             Invoke-Checked git -C $root submodule update --init "components/$name"
         }
+        elseif ((git -C $root submodule status "components/$name") -like "+*") {
+            Write-Warning "components/$name khac ban da ghim. Neu ban khong co y sua, chay: git submodule update --init"
+        }
     }
     $lerobot = Join-Path $root "lerobot"
     if (-not (Test-Path $lerobot)) {

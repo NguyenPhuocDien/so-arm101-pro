@@ -289,6 +289,8 @@ const vlaReady = async () => {
 const vlaRun = async (prompt, policy = "demo") => {
   await page.selectOption("#policy", policy);
   await page.fill("#prompt", prompt);
+  // Nạp SDK Claude không tính vào giờ chạy: venv mới cài từng mất 88 giây khi máy bận
+  await page.waitForFunction(() => !document.querySelector("#run").disabled, null, { timeout: 180000 });
   await page.click("#run");
 };
 const vlaStatus = () => page.evaluate(() => window.vla.runner.state.status);

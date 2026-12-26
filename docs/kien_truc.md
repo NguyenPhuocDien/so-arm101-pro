@@ -33,22 +33,32 @@ Người làm game chỉ cần repo `so101-games`. Khi họ đã đẩy bản m�
 git -C components/games fetch
 git -C components/games checkout COMMIT_MOI
 npm test
-git commit -am "Cập nhật games"
+git add components/games
+git commit -m "Cập nhật games"
 git push
+```
+
+Đừng dùng `git commit -am`: Web UI ghi cổng COM và hiệu chuẩn vào `config/arms.json`, và lệnh đó sẽ gộp cả file này vào commit.
+
+Trên máy khác, lấy bản mới bằng hai lệnh. `git pull` một mình không đổi mã trong `components/`:
+
+```powershell
+git pull
+git submodule update --init
 ```
 
 Phần đã cài ở chế độ editable nên chỉ cần khởi động lại Web UI. Chạy lại `setup_web_env.ps1` khi phần đó đổi thư viện.
 
 ## Quay lại
 
-- **Bản trước của một phần:** `git revert` commit cập nhật ở repo này, rồi `git submodule update components/games`.
+- **Bản trước của một phần:** `git revert` commit cập nhật ở repo này, rồi `git submodule update components/games`, `npm test`, `git push`.
 - **Bản trước khi tách:** tag `monorepo-cuoi`.
 
   ```powershell
   git worktree add ..\SO-ARM101_cu monorepo-cuoi
   ```
 
-  Thư mục đó cần môi trường riêng theo README của tag. Đừng cài nó vào `.venv` đang dùng.
+  Thư mục đó cần môi trường riêng theo README của tag, và phải chép `config/arms.json`, `data/station` hiện tại sang vì tag chỉ có cấu hình cũ. Đừng cài nó vào `.venv` đang dùng.
 
 ## Những chỗ chưa theo mẫu
 

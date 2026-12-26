@@ -9,7 +9,7 @@ description = "Bản tích hợp SO-ARM101 Pro: ghép thiết bị, mô phỏng 
 readme = "README.md"
 requires-python = ">=3.12"
 # LeRobot cài riêng từ thư mục lerobot/ (có bản vá), xem docs/third_party.md
-dependencies = ["so101-device[camera,mcp]", "so101-games", "so101-vla[claude]", "so101-data[mcp]"]
+dependencies = ["so101-device[camera,mcp,telemetry]", "so101-games", "so101-vla[claude]", "so101-data[mcp]"]
 
 # Phiên bản từng phần do submodule trong components/ ghim, không lấy từ PyPI
 [tool.uv.sources]
