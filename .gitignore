@@ -1,0 +1,20 @@
+# Môi trường và cache
+.venv/
+.venv-ai/
+__pycache__/
+*.py[cod]
+*.egg-info/
+node_modules/
+.codegraph/
+
+# Bí mật
+.env
+.env.*
+
+# Mã nguồn bên thứ ba, xem docs/third_party.md
+/lerobot/
+/vendor/
+/.agent/
+
+# Bản sao lưu tay: dùng lịch sử git thay thế
+/_backup*/

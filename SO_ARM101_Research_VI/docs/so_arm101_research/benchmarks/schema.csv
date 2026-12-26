@@ -1,0 +1,1 @@
+run,scene,seed,episode,frame,capture_ms,received_ms,model_start_ms,model_done_ms,decision_ms,feedback_ms,ram_MB,gpu_alloc_MB,power_W,temp_C,timeout,success

@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SO-ARM101 Pro Studio</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <a class="skip-link" href="#jointRack">Chuyển tới bảng điều khiển khớp</a>
+
+  <div class="workbench">
+    <!-- Top Instrument Bar -->
+    <header class="topbar">
+      <div class="identity">
+        <span class="product-mark" aria-hidden="true"></span>
+        <div>
+          <h1>SO-ARM101 Pro</h1>
+          <p class="product-sub">1 Follower (12V) và 1 Leader (5V)</p>
+        </div>
+      </div>
+
+      <div class="mode-switch" id="backendSeg" role="radiogroup" aria-label="Chọn môi trường Mô phỏng hoặc Thực tế">
+        <button type="button" role="radio" aria-checked="true" data-act="backend" data-value="mock">Mô phỏng</button>
+        <span class="env-divider" aria-hidden="true"></span>
+        <span class="env-tag">Thực tế:</span>
+        <button type="button" role="radio" aria-checked="false" data-act="backend" data-value="observe">Theo dõi tay thật</button>
+        <button type="button" role="radio" aria-checked="false" data-act="backend" data-value="lerobot">LeRobot SDK</button>
+        <button type="button" role="radio" aria-checked="false" data-act="backend" data-value="feetech_raw">Serial trực tiếp</button>
+      </div>
+
+      <div class="top-CenterTools">
+        <button type="button" class="ronin-btn" id="topOneClickBtn" data-act="oneClickReady" title="Tự nhận cổng, đưa Follower 12V về Vị trí Gốc, Auto-Tune PID kiểu DJI Ronin và đồng bộ mượt với tay Leader 5V">
+          ⚡ Reset Gốc &amp; Đồng Bộ
+        </button>
+
+        <button type="button" class="teleop-pill" id="teleopBtn" data-act="toggleTeleop" aria-pressed="false">
+          <span class="led" aria-hidden="true"></span>
+          <span id="teleopLabel">Teleop: Tắt</span>
+        </button>
+
+        <button type="button" class="tool-btn" id="reclutchBtn" data-act="reclutch" title="Lấy tư thế tay cầm Leader hiện tại làm tâm 0 mới (kiểu bàn mổ Da Vinci)" hidden>
+          Đặt tâm Tay Cầm
+        </button>
+
+        <button type="button" class="tool-btn" id="openSp041Btn" data-act="toggleSp041" aria-expanded="false" aria-controls="sp041Modal" hidden>
+          Sync khớp SP041
+        </button>
+
+        <button type="button" class="tool-btn" id="openAutotestBtn" data-act="toggleAutotest" aria-expanded="false" aria-controls="autotestModal" hidden>
+          Kiểm tra 6 khớp
+        </button>
+
+        <button type="button" class="tool-btn" id="openCalibBtn" data-act="toggleCalib" aria-expanded="false" aria-controls="calibModal" hidden>
+          Hiệu chuẩn LeRobot
+        </button>
+
+        <button type="button" class="tool-btn" id="openSetupBtn" data-act="toggleSetup" aria-expanded="false" aria-controls="setupDrawer" hidden>
+          Cổng COM &amp; Kết nối
+          <span class="count-tag" id="connTag">0/2</span>
+        </button>
+      </div>
+
+      <button type="button" class="estop-btn" data-act="estop" title="Ngắt Teleop và nhả lực toàn bộ động cơ (Phím Esc hoặc Space)">
+        <span class="estop-ring" aria-hidden="true"></span>
+        <span>Dừng khẩn cấp</span>
+        <kbd>Esc</kbd>
+      </button>
+    </header>
+
+    <!-- Inline Fault / Error Toast -->
+    <div class="fault-bar" id="banner" role="alert" aria-live="polite" hidden>
+      <span id="bannerText"></span>
+      <button type="button" class="fault-close" data-act="dismiss">Đã hiểu</button>
+    </div>
+
+    <!-- Guided Real-Hardware Assistant + 1-Button Ronin Auto-Reset & Sync (Strictly hidden in Simulation!) -->
+    <section class="ronin-hero" id="roninHeroBar" aria-label="Tự động Reset Gốc và Đồng Bộ 1 chạm kiểu Gimbal DJI Ronin" hidden>
+      <div class="ronin-hero-main">
+        <span class="ronin-badge">RONIN AUTO‑SYNC</span>
+        <div>
+          <strong>1 Nút Tự Động: Đưa về Vị Trí Gốc · Cân Tải Gimbal · Đồng Bộ Điều Khiển</strong>
+          <p id="roninStatusText">Không cần cân khớp thủ công mỗi lần mở máy — mốc từ tính 12‑bit tự khôi phục theo mã chip USB.</p>
+        </div>
+      </div>
+      <div class="ronin-hero-controls">
+        <select id="quickLeaderSelect" aria-label="Chọn cổng tay Leader 5V" hidden></select>
+        <select id="syncModeSelect" aria-label="Chọn chế độ đồng bộ hai tay">
+          <option value="auto_1to1" selected>Đồng bộ 1:1 Tự Hòa Nhập (Chuẩn)</option>
+          <option value="clutch">Đồng bộ Clutch theo Tay Cầm (Không cần chỉnh tay)</option>
+        </select>
+        <button type="button" class="ronin-cta" id="heroOneClickBtn" data-act="oneClickReady">
+          ⚡ Bấm 1 Nút: Reset Gốc &amp; Đồng Bộ Ngay
+        </button>
+      </div>
+    </section>
+
+    <section class="guide-strip" id="quickFlowBar" aria-label="Trợ lý thiết lập chi tiết 4 bước" hidden>
+      <div class="guide-step" id="gStep1">
+        <div class="g-head">
+          <span class="g-num">1</span>
+          <strong>Kết nối tay thật</strong>
+          <span class="g-badge" id="gBadge1">Chưa nối</span>
+        </div>
+        <p class="g-desc" id="gDesc1">Tự động nhận Follower 12V và Leader 5V theo điện áp</p>
+        <div class="g-actions">
+          <button type="button" class="btn-primary small" id="quickConnectBtn" data-act="autoConnect">Tự nhận &amp; Kết nối</button>
+        </div>
+      </div>
+
+      <div class="guide-step" id="gStep2">
+        <div class="g-head">
+          <span class="g-num">2</span>
+          <strong>Mở khóa &amp; Kiểm tra 6 khớp</strong>
+          <span class="g-badge" id="gBadge2">Chưa đo</span>
+        </div>
+        <p class="g-desc" id="gDesc2">Tự gỡ giới hạn EEPROM kẹp hẹp và kiểm tra cảm biến</p>
+        <div class="g-actions">
+          <button type="button" class="btn-secondary small" id="quickUnlockCheckBtn" data-act="quickHealthCheck">Mở khóa &amp; Kiểm tra ngay</button>
+        </div>
+      </div>
+
+      <div class="guide-step" id="gStep3">
+        <div class="g-head">
+          <span class="g-num">3</span>
+          <strong>Sync khớp chuẩn SP041</strong>
+          <span class="g-badge" id="gBadge3">Chưa Sync</span>
+        </div>
+        <p class="g-desc" id="gDesc3">Lấy mốc cuối hành trình và tự động nhận chiều ID 1–6</p>
+        <div class="g-actions">
+          <button type="button" class="btn-primary small" data-act="toggleSp041">Mở Sync 2 bước</button>
+          <button type="button" class="btn-secondary small" id="quickStartPoseBtn" data-act="setupPose" data-setup="save">Chốt Điểm Start</button>
+        </div>
+      </div>
+
+      <div class="guide-step" id="gStep4">
+        <div class="g-head">
+          <span class="g-num">4</span>
+          <strong>Điều khiển nhại theo</strong>
+          <span class="g-badge" id="gBadge4">Chờ kết nối</span>
+        </div>
+        <p class="g-desc" id="gDesc4">Cầm tay Leader 5V để tay Follower 12V thao tác theo</p>
+        <div class="g-actions">
+          <button type="button" class="btn-primary small" id="quickTeleopBtn" data-act="quickTeleop">Bật Teleop</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Studio Split: Interactive Viewport Stage (Left) + Precision Joint Rack (Right) -->
+    <main class="workspace">
+      <!-- Left: Hero Kinematic Viewport + Camera PiP -->
+      <section class="stage-pane" aria-label="Khung mô phỏng động học trực tiếp">
+        <div class="stage-bar">
+          <div class="stage-tabs" role="tablist" aria-label="Chế độ khung nhìn">
+            <button type="button" role="tab" aria-selected="true" data-act="stageTab" data-tab="threeD">Mô phỏng 3D</button>
+            <button type="button" role="tab" aria-selected="false" data-act="stageTab" data-tab="fishing">Câu cá Biển sâu</button>
+            <button type="button" role="tab" aria-selected="false" data-act="stageTab" data-tab="sortDuo">Xưởng phân loại 3D</button>
+            <button type="button" role="tab" aria-selected="false" data-act="stageTab" data-tab="kinematics">Góc nhìn 2D</button>
+            <button type="button" role="tab" aria-selected="false" data-act="stageTab" data-tab="camera">Camera quan sát</button>
+          </div>
+          <div class="stage-legend">
+            <span class="leg-item follower">Follower 12V</span>
+            <span class="leg-item leader">Leader 5V</span>
+          </div>
+        </div>
+
+        <div class="viewport arm-3d" id="threeDView">
+          <div class="arm-3d-toolbar">
+            <label for="arm3dRole">Hiển thị</label>
+            <select id="arm3dRole">
+              <option value="both">Cả hai tay</option>
+              <option value="follower">Follower</option>
+              <option value="leader">Leader</option>
+            </select>
+            <button type="button" class="dock-btn" id="arm3dReset">Đặt lại góc nhìn</button>
+            <button type="button" class="dock-btn" id="arm3dSyncPreview" aria-pressed="false">Xem tư thế Sync</button>
+            <button type="button" class="dock-btn" id="arm3dZero" hidden>Đặt mốc 3D</button>
+            <span id="arm3dObserved" aria-live="polite" hidden></span>
+          </div>
+          <div class="arm-3d-stage" id="arm3dStage">
+            <canvas id="arm3dCanvas" tabindex="0" aria-label="Mô hình 3D. Kéo hoặc dùng phím mũi tên để xoay, cuộn hoặc dùng phím cộng trừ để thu phóng."></canvas>
+            <span class="arm-3d-detail" id="arm3dDetail" role="status">Đang nạp mô hình SO‑101…</span>
+          </div>
+          <div class="arm-3d-joints" id="arm3dJoints" aria-label="Chọn khớp để xem trục quay"></div>
+          <p class="arm-3d-note">Kéo để xoay · Cuộn để thu phóng · Chọn J1–J6 để xem trục quay</p>
+        </div>
+
+        <!-- Deep-Sea Dual-Arm Fishing Game (Max Deep Threshold Calibration & High-Value Abyss Loot!) -->
+        <div class="viewport sort-duo-view" id="fishingView" hidden>
+          <div class="arm-3d-toolbar" style="justify-content:space-between;padding-bottom:8px;">
+            <span>🎣 Câu cá 2 tay robot: Đo ngưỡng <b>Max Biên Deep</b> từng tay cầm — đẩy càng sâu vật phẩm càng hiếm &amp; giá trị cao!</span>
+            <div class="btn-pair">
+              <a class="dock-btn" href="/fishing/" target="_blank" rel="noopener" style="text-decoration:none;">Mở toàn màn hình ↗</a>
+            </div>
+          </div>
+          <iframe id="fishingFrame" class="sort-duo-frame" style="min-height:460px;" title="Game Câu cá Biển sâu 2 tay cầm SO-ARM101"></iframe>
+        </div>
+
+        <!-- Sort Duo 3D Conveyor Simulation (Embedded directly from GitHub repo!) -->
+        <div class="viewport sort-duo-view" id="sortDuoView" hidden>
+          <div class="arm-3d-toolbar" style="justify-content:space-between;padding-bottom:8px;">
+            <span>Băng chuyền 3D SO-101: Chơi bằng bàn phím (<b>WASD + F</b> / <b>Phím mũi tên + Enter</b>) hoặc nối 2 tay Leader (<b>⚙ Điều khiển</b>)</span>
+            <div class="btn-pair">
+              <button type="button" class="dock-btn" data-act="importSortDuoSync">Đồng bộ mốc về Studio</button>
+              <a class="dock-btn" href="/sort-duo/" target="_blank" rel="noopener" style="text-decoration:none;">Mở toàn màn hình ↗</a>
+            </div>
+          </div>
+          <iframe id="sortDuoFrame" class="sort-duo-frame" title="Mô phỏng Xưởng phân loại Sort Duo 3D"></iframe>
+        </div>
+
+        <!-- Kinematic SVG Interactive Viewport -->
+        <div class="viewport" id="kinematicsView" hidden>
+          <svg id="armStage" viewBox="0 0 560 400" role="img" aria-label="Mô hình góc khớp thời gian thực của Follower và Leader">
+            <defs>
+              <pattern id="mmGrid" width="28" height="28" patternUnits="userSpaceOnUse">
+                <path d="M 28 0 L 0 0 0 28" fill="none" stroke="#262c36" stroke-width="1"/>
+              </pattern>
+              <pattern id="mmGridMajor" width="140" height="140" patternUnits="userSpaceOnUse">
+                <rect width="140" height="140" fill="url(#mmGrid)"/>
+                <path d="M 140 0 L 0 0 0 140" fill="none" stroke="#323a46" stroke-width="1.2"/>
+              </pattern>
+            </defs>
+
+            <!-- Calibrated Grid Background -->
+            <rect width="560" height="400" fill="url(#mmGridMajor)"/>
+
+            <!-- Reach envelope arc -->
+            <path d="M 62 336 A 210 210 0 0 1 382 336" fill="none" stroke="#2d3542" stroke-width="1.2" stroke-dasharray="5 5"/>
+
+            <!-- Workbench table datum -->
+            <line x1="24" y1="336" x2="404" y2="336" stroke="#4b5565" stroke-width="2"/>
+            <rect x="132" y="320" width="80" height="16" rx="3" fill="#363f4d" stroke="#647084" stroke-width="1.5"/>
+            <rect x="148" y="308" width="48" height="14" rx="2" fill="#485366"/>
+
+            <!-- Ghost Leader Arm (5V teaching reference) -->
+            <g id="ghostLeader" class="ghost-arm">
+              <line data-gl="1"/><line data-gl="2"/><line data-gl="3"/>
+              <line data-gjaw="a"/><line data-gjaw="b"/>
+              <circle data-gj="1" r="6"/><circle data-gj="2" r="5.5"/><circle data-gj="3" r="5"/>
+            </g>
+
+            <!-- Solid Follower Arm (12V actuator, draggable joints!) -->
+            <g id="solidFollower" class="solid-arm">
+              <line class="arm-bone b1" data-fl="1"/>
+              <line class="arm-bone b2" data-fl="2"/>
+              <line class="arm-bone b3" data-fl="3"/>
+              <line class="arm-jaw" data-fjaw="a"/>
+              <line class="arm-jaw" data-fjaw="b"/>
+
+              <g class="drag-handle" data-drag-joint="shoulder_lift" tabindex="0" role="slider" aria-label="Kéo khớp nâng vai trên hình">
+                <circle class="handle-hit" r="18"/>
+                <circle class="handle-ring" r="10"/>
+                <circle class="handle-core" r="4"/>
+              </g>
+              <g class="drag-handle" data-drag-joint="elbow_flex" tabindex="0" role="slider" aria-label="Kéo khớp gập khuỷu trên hình">
+                <circle class="handle-hit" r="18"/>
+                <circle class="handle-ring" r="9"/>
+                <circle class="handle-core" r="3.5"/>
+              </g>
+              <g class="drag-handle" data-drag-joint="wrist_flex" tabindex="0" role="slider" aria-label="Kéo khớp gập cổ tay trên hình">
+                <circle class="handle-hit" r="18"/>
+                <circle class="handle-ring" r="8"/>
+                <circle class="handle-core" r="3.5"/>
+              </g>
+            </g>
+
+            <!-- Right-side Rotary Gauges: Base Pan (J1) & Wrist Roll (J5) -->
+            <g transform="translate(476, 98)">
+              <circle r="44" fill="#14181f" stroke="#343d4b" stroke-width="1.5"/>
+              <path d="M -31 -31 A 44 44 0 1 1 -31 31" fill="none" stroke="#28303d" stroke-width="4"/>
+              <line id="panLeaderNeedle" x1="0" y1="0" x2="0" y2="-34" stroke="#f59e0b" stroke-width="2" stroke-dasharray="3 2" stroke-linecap="round"/>
+              <line id="panFollowerNeedle" x1="0" y1="0" x2="0" y2="-36" stroke="#38bdf8" stroke-width="3" stroke-linecap="round"/>
+              <circle r="4" fill="#e2e8f0"/>
+              <text y="62" class="gauge-title">J1 Xoay đế</text>
+              <text y="77" id="panGaugeVal" class="gauge-val">0.0°</text>
+            </g>
+
+            <g transform="translate(476, 256)">
+              <circle r="44" fill="#14181f" stroke="#343d4b" stroke-width="1.5"/>
+              <line id="rollLeaderNeedle" x1="0" y1="0" x2="0" y2="-34" stroke="#f59e0b" stroke-width="2" stroke-dasharray="3 2" stroke-linecap="round"/>
+              <line id="rollFollowerNeedle" x1="0" y1="0" x2="0" y2="-36" stroke="#38bdf8" stroke-width="3" stroke-linecap="round"/>
+              <circle r="4" fill="#e2e8f0"/>
+              <text y="62" class="gauge-title">J5 Xoay cổ tay</text>
+              <text y="77" id="rollGaugeVal" class="gauge-val">0.0°</text>
+            </g>
+
+            <text x="24" y="376" class="stage-tip">Mẹo: Kéo trực tiếp các khớp tròn trên cánh tay trắng để thử tư thế nhanh</text>
+          </svg>
+        </div>
+
+        <!-- Camera View (switched via tab) -->
+        <div class="viewport camera-view" id="cameraView" hidden>
+          <div class="cam-toolbar">
+            <label for="camName">Nguồn camera</label>
+            <select id="camName" name="camName"></select>
+            <button type="button" class="dock-btn" data-act="snap">Chụp khung hình</button>
+            <label class="inline-check"><input type="checkbox" id="camAuto" name="camAuto"> Tự cập nhật (2 giây)</label>
+          </div>
+          <div class="cam-stage" id="camBox">
+            <p class="empty-msg">Chưa có khung hình. Chọn camera rồi bấm “Chụp khung hình”.</p>
+          </div>
+        </div>
+
+        <!-- Always-visible Start Pose & Preset Dock (works on BOTH 3D and 2D views!) -->
+        <div class="pose-dock">
+          <div class="pose-group">
+            <span class="dock-label">Điểm Start</span>
+            <button type="button" class="dock-btn" data-act="setupPose" data-setup="save" id="saveSetupBtn" disabled>Chốt làm Điểm Start</button>
+            <button type="button" class="dock-btn" data-act="setupPose" data-setup="return" id="returnSetupBtn" disabled>Khóa về Điểm Start</button>
+          </div>
+          <div class="pose-group">
+            <span class="dock-label">Tư thế &amp; IK</span>
+            <button type="button" class="dock-btn" data-act="pose" data-pose="home">Về Home</button>
+            <button type="button" class="dock-btn" data-act="ikPreset" data-lat="-0.12" data-fwd="0.22">IK Trái</button>
+            <button type="button" class="dock-btn" data-act="ikPreset" data-lat="0.0" data-fwd="0.24">IK Giữa</button>
+            <button type="button" class="dock-btn" data-act="ikPreset" data-lat="0.12" data-fwd="0.22">IK Phải</button>
+            <button type="button" class="dock-btn" data-act="pose" data-pose="rest">Thu gọn</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Precision Joint Inspector Rack -->
+      <section class="rack-pane" id="jointRack" aria-label="Bảng điều khiển 6 khớp">
+        <div class="rack-header">
+          <div class="arm-tabs" role="tablist" aria-label="Chọn cánh tay để xem và chỉnh">
+            <button type="button" role="tab" aria-selected="true" data-act="selectRole" data-role="follower">
+              <span class="dot-ind follower" aria-hidden="true"></span>
+              Follower
+              <span class="volt-chip">12V</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" data-act="selectRole" data-role="leader">
+              <span class="dot-ind leader" aria-hidden="true"></span>
+              Leader
+              <span class="volt-chip">5V</span>
+            </button>
+          </div>
+
+          <div class="rack-right-head">
+            <div class="role-meta" id="roleMeta"></div>
+            <button type="button" class="btn-secondary small" id="resetInvertBtn" data-act="resetInvert" hidden>Đặt lại chiều ID 1–6</button>
+          </div>
+        </div>
+
+        <p class="role-warning" id="roleAlert" role="status" aria-live="polite" hidden></p>
+
+        <div class="joint-list" id="jointList"></div>
+      </section>
+    </main>
+
+    <!-- Bottom Hardware Telemetry & Collapsible Log Strip -->
+    <footer class="statusbar">
+      <div class="status-cells">
+        <span class="st-cell" id="stBackend">Chế độ: Mô phỏng</span>
+        <span class="st-cell" id="stFollower">Follower 12V: Đã kết nối</span>
+        <span class="st-cell" id="stLeader">Leader 5V: Đã kết nối</span>
+      </div>
+      <div class="status-latest mono" id="latestLog">Sẵn sàng.</div>
+      <button type="button" class="log-toggle" data-act="toggleLog" id="logToggleBtn" aria-expanded="false" aria-controls="logDrawer">
+        Nhật ký
+      </button>
+    </footer>
+  </div>
+
+  <!-- Slide-over Connection & COM Setup Drawer -->
+  <aside class="drawer" id="setupDrawer" aria-label="Thiết lập cổng COM và kết nối" hidden>
+    <div class="drawer-card">
+      <div class="drawer-head">
+        <div>
+          <h2>Kết nối phần cứng</h2>
+          <p class="drawer-sub">Cấu hình cổng USB và kiểm tra 6 động cơ STS3215 trên mỗi cánh tay</p>
+        </div>
+        <button type="button" class="icon-close" data-act="toggleSetup" aria-label="Đóng bảng kết nối">✕</button>
+      </div>
+
+      <div class="safety-box">
+        <strong>Quy tắc nguồn điện bản Pro:</strong> Tay <b>Follower</b> dùng nguồn <b>12V DC</b>. Tay <b>Leader</b> dùng nguồn <b>5V DC</b>. Không bao giờ cắm nguồn 12V vào tay Leader.
+        <label class="inline-check" style="margin-top:8px;">
+          <input type="checkbox" id="powerOk" name="powerOk"> Tôi đã kiểm tra đúng dây nguồn 12V và 5V
+        </label>
+      </div>
+
+      <div class="drawer-section">
+        <div class="sec-row">
+          <h3>1. Tự nhận diện theo điện áp</h3>
+          <div class="btn-pair">
+            <button type="button" class="btn-secondary small" data-act="scan">Quét lại USB</button>
+            <button type="button" class="btn-primary small" data-act="autoConnect">Tự gán &amp; Kết nối cả 2 tay</button>
+          </div>
+        </div>
+        <ul class="port-list" id="portList"></ul>
+      </div>
+
+      <div class="drawer-section">
+        <h3>2. Gán và lưu cổng COM</h3>
+        <div class="port-grid">
+          <label class="form-field">
+            <span>Cổng Follower (12V)</span>
+            <input type="text" id="followerPort" name="followerPort" class="mono" placeholder="Ví dụ: COM11…" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="form-field">
+            <span>Cổng Leader (5V)</span>
+            <input type="text" id="leaderPort" name="leaderPort" class="mono" placeholder="Ví dụ: COM12…" autocomplete="off" spellcheck="false">
+          </label>
+        </div>
+        <button type="button" class="btn-primary" data-act="savePorts" style="margin-top:10px;">Lưu cổng vào cấu hình</button>
+      </div>
+
+      <div class="drawer-section">
+        <h3>3. Kết nối và kiểm tra 6 servo</h3>
+        <div class="connect-row">
+          <div>
+            <strong>Follower (12V)</strong>
+            <div class="servo-pills" data-ping="follower"></div>
+          </div>
+          <div class="btn-pair">
+            <button type="button" class="btn-secondary" data-act="connect" data-side="follower">Kết nối</button>
+            <button type="button" class="btn-secondary" data-act="ping" data-side="follower">Ping ID 1–6</button>
+          </div>
+        </div>
+
+        <div class="connect-row">
+          <div>
+            <strong>Leader (5V)</strong>
+            <div class="servo-pills" data-ping="leader"></div>
+          </div>
+          <div class="btn-pair">
+            <button type="button" class="btn-secondary" data-act="connect" data-side="leader">Kết nối</button>
+            <button type="button" class="btn-secondary" data-act="ping" data-side="leader">Ping ID 1–6</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Gimbal RS4-Style 6-Joint Auto-Check Modal -->
+  <aside class="drawer" id="autotestModal" aria-label="Tự động kiểm tra và cân bằng 6 khớp" hidden>
+    <div class="drawer-card" style="width:min(680px,100%);">
+      <div class="drawer-head">
+        <div>
+          <h2>Tự kiểm tra 6 khớp (Chuẩn Gimbal)</h2>
+          <p class="drawer-sub">Tự động đo nhiễu encoder, giới hạn EEPROM, tải trọng cân bằng tĩnh và độ rơ cơ khí từng khớp</p>
+        </div>
+        <button type="button" class="icon-close" data-act="toggleAutotest" aria-label="Đóng bảng tự kiểm tra">✕</button>
+      </div>
+
+      <div class="autotest-controls">
+        <label class="form-field">
+          <span>Chọn tay kiểm tra</span>
+          <select id="autotestRole" name="autotestRole">
+            <option value="follower">Follower (12V)</option>
+            <option value="leader">Leader (5V — chỉ đo tĩnh)</option>
+          </select>
+        </label>
+        <label class="inline-check">
+          <input type="checkbox" id="autotestSweep" name="autotestSweep" checked>
+          Nhích thử cơ khí &amp; cân bằng (±8°, lực mềm 26%)
+        </label>
+        <label class="inline-check">
+          <input type="checkbox" id="autotestUnlock" name="autotestUnlock" checked>
+          Tự mở khóa giới hạn EEPROM bị kẹp hẹp về 0..4095 (khuyên bật)
+        </label>
+        <button type="button" class="btn-primary" id="runAutotestBtn" data-act="runAutotest">Bắt đầu tự kiểm tra</button>
+      </div>
+
+      <div class="autotest-controls" id="boundaryBox">
+        <strong>Đồng bộ về biên (cữ chặn)</strong>
+        <p class="drawer-sub">Từng khớp chạy chậm với lực mềm cho tới khi chạm cữ chặn, rồi lưu tọa độ biên làm mốc đồng bộ. Lần sau chạy lại sẽ so với mốc cũ để phát hiện lệch.</p>
+        <label class="inline-check">
+          <input type="checkbox" id="boundaryRebase" name="boundaryRebase">
+          Ghi đè mốc biên đã lưu bằng kết quả lần này
+        </label>
+        <div class="btn-pair">
+          <button type="button" class="btn-secondary" data-act="boundaryPlan">Xem kế hoạch (không chuyển động)</button>
+          <button type="button" class="btn-primary" id="boundaryRunBtn" data-act="boundaryRun">Chạy về biên</button>
+        </div>
+        <p class="drawer-sub" id="boundaryProgress" role="status" aria-live="polite" hidden></p>
+        <div id="boundaryResults" class="autotest-list"></div>
+      </div>
+
+      <div id="autotestSummary" class="safety-box" hidden></div>
+      <div id="autotestResults" class="autotest-list">
+        <p class="drawer-sub">Đảm bảo quanh cánh tay thoáng ~30 cm rồi bấm “Bắt đầu tự kiểm tra”.</p>
+      </div>
+    </div>
+  </aside>
+
+  <!-- SP041 2-Step Endpoint Sync & Auto-Direction Drawer (from Garbage-classification-Play-with-ARM101-leader) -->
+  <aside class="drawer drawer-nobackdrop" id="sp041Modal" aria-label="Đồng bộ 6 khớp chuẩn SP041" hidden>
+    <div class="drawer-card" style="width:min(580px,100%);">
+      <div class="drawer-head">
+        <div>
+          <h2>Sync 6 khớp chuẩn SP041</h2>
+          <p class="drawer-sub">Quy luật gốc SO-101: đặt tay tại mốc cuối hành trình để lấy mốc, sau đó rời mốc 2–90° để hệ thống tự nhận chiều cho cả 6 ID</p>
+        </div>
+        <button type="button" class="icon-close" data-act="toggleSp041" aria-label="Đóng bảng Sync SP041">✕</button>
+      </div>
+
+      <div class="calib-instruction">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+          <strong>1. Tư thế cuối hành trình (xem mẫu 3D bên trái)</strong>
+          <button type="button" class="btn-secondary small" id="sp041PreviewBtn" data-act="sp041Preview">Bật mẫu 3D tư thế Sync</button>
+        </div>
+        <ul class="sp041-guide-list">
+          <li><b>ID 1 Xoay đế (+110°):</b> Nhìn từ trên xuống, xoay hết theo chiều kim đồng hồ</li>
+          <li><b>ID 2 Nâng vai (−100°):</b> Hạ vai hết về phía sau</li>
+          <li><b>ID 3 Gập khuỷu (+96.8°):</b> Gập khuỷu tay hết cỡ</li>
+          <li><b>ID 4 Gập cổ tay (−95°):</b> Ngửa cổ tay hết cỡ</li>
+          <li><b>ID 5 Xoay cổ tay (+162.8°):</b> Nhìn từ kẹp về cổ tay, xoay hết theo chiều kim đồng hồ</li>
+          <li><b>ID 6 Ngàm kẹp (+100°):</b> Mở hết ngàm kẹp</li>
+        </ul>
+        <p style="margin-top:6px;"><b>2. Nhận chiều tự động:</b> Sau khi bấm <b>1. Sync mốc</b>, đưa cả 6 khớp rời khỏi cữ chặn khoảng <b>2°–90°</b> (không cần canh chính xác), giữ yên rồi bấm <b>2. Nhận chiều</b>.</p>
+      </div>
+
+      <div class="autotest-controls">
+        <div class="sec-row">
+          <strong>Đồng bộ nhanh cả 2 tay cùng lúc</strong>
+          <button type="button" class="btn-secondary small" data-act="sp041Release" data-side="both">Nhả lực Follower 12V</button>
+        </div>
+        <div class="btn-pair" style="flex-wrap:wrap;">
+          <button type="button" class="btn-primary" data-act="sp041Sync" data-side="both">1. Sync cả hai tay</button>
+          <button type="button" class="btn-primary" data-act="sp041Dir" data-side="both">2. Nhận chiều cả hai tay</button>
+        </div>
+      </div>
+
+      <div class="autotest-controls" id="sp041Cards"></div>
+    </div>
+  </aside>
+
+  <!-- Visual Step-by-Step LeRobot Calibration Modal (Zero PowerShell needed!) -->
+  <aside class="drawer" id="calibModal" aria-label="Hiệu chuẩn trực quan cánh tay" hidden>
+    <div class="drawer-card" style="width:min(720px,100%);">
+      <div class="drawer-head">
+        <div>
+          <h2>Hiệu chuẩn trực quan 1:1 (Chuẩn LeRobot)</h2>
+          <p class="drawer-sub">Thay thế hoàn toàn lệnh dòng lệnh: tự nhả lực, chốt điểm giữa và nhìn thanh tiến trình khi xoay hết hành trình từng khớp</p>
+        </div>
+        <button type="button" class="icon-close" data-act="closeCalib" aria-label="Đóng bảng hiệu chuẩn">✕</button>
+      </div>
+
+      <div class="autotest-controls" id="calibPickerBox">
+        <div class="port-grid">
+          <label class="form-field">
+            <span>1. Chọn vai trò cánh tay</span>
+            <select id="calibRole" name="calibRole">
+              <option value="follower">Follower (12V — cánh tay chấp hành)</option>
+              <option value="leader">Leader (5V — tay cầm điều khiển)</option>
+            </select>
+          </label>
+          <label class="form-field">
+            <span>2. Cổng USB thực tế (tự lọc theo áp)</span>
+            <select id="calibPortSelect" name="calibPortSelect"></select>
+          </label>
+        </div>
+        <div class="btn-pair" style="justify-content:flex-end;">
+          <button type="button" class="btn-secondary" data-act="refreshHardware">Quét lại tay đang cắm</button>
+          <button type="button" class="btn-primary" id="calibStartBtn" data-act="calibStart">Bước 1: Nhả lực &amp; Bắt đầu hiệu chuẩn</button>
+        </div>
+      </div>
+
+      <div class="calib-live-box" id="calibStepBox" hidden>
+        <div class="calib-instruction" id="calibInstruction"></div>
+
+        <div class="btn-pair calib-cta-row">
+          <button type="button" class="btn-primary" id="calibMidpointBtn" data-act="calibMidpoint">Bước 2: Chốt tư thế giữa này</button>
+          <button type="button" class="btn-secondary" id="calibResetSweepBtn" data-act="calibResetSweep" hidden>Đặt lại biên độ quét</button>
+          <button type="button" class="btn-primary" id="calibSaveBtn" data-act="calibSave" hidden disabled>Bước 3: Lưu hiệu chuẩn vào tay &amp; LeRobot</button>
+          <button type="button" class="btn-secondary" data-act="calibCancel">Hủy</button>
+        </div>
+
+        <div class="calib-joint-list" id="calibJointList"></div>
+      </div>
+
+      <div id="calibDoneBox" class="safety-box ok-box" hidden></div>
+    </div>
+  </aside>
+
+  <!-- Pop-up Log Drawer -->
+  <section class="log-drawer" id="logDrawer" aria-label="Nhật ký hệ thống" hidden>
+    <div class="log-drawer-head">
+      <h2>Nhật ký sự kiện</h2>
+      <div class="btn-pair">
+        <button type="button" class="btn-secondary small" data-act="clearLog">Xóa lịch sử</button>
+        <button type="button" class="btn-secondary small" data-act="toggleLog">Thu gọn</button>
+      </div>
+    </div>
+    <ol class="log-items mono" id="logList"></ol>
+  </section>
+
+  <script type="importmap">{"imports":{"three":"/static/vendor/three/three.module.min.js"}}</script>
+  <script src="/static/arm3d.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

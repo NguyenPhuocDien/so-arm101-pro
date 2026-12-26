@@ -1,0 +1,3 @@
+SO-101 visual meshes and URDF models from TheRobotStudio/SO-ARM100, revision 141aea7bcac2744d92998e30268c413202a56f96.
+https://github.com/TheRobotStudio/SO-ARM100/tree/141aea7bcac2744d92998e30268c413202a56f96
+Binary STL meshes are distributed with gzip compression. See LICENSE.

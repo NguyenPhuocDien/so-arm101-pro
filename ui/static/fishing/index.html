@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Câu Cá Biển Sâu · SO-ARM101 Dual-Arm</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="fishing.css">
+</head>
+<body>
+  <div class="ocean-shell">
+    <!-- Top Command & Sea Depth Bar -->
+    <header class="hud-top">
+      <div class="brand">
+        <span class="sonar-dot" aria-hidden="true"></span>
+        <div>
+          <h1>CÂU CÁ BIỂN SÂU</h1>
+          <p class="sub">Đẩy cần theo ngưỡng Max Biên Deep · <b>Bóp nút kẹp (ID6)</b> để gắp &amp; tự thu cần nhận thưởng!</p>
+        </div>
+      </div>
+
+      <div class="sea-controls">
+        <label class="ctrl-pill">
+          <span>Vùng biển</span>
+          <select id="seaMapSelect">
+            <option value="reef">Vịnh San Hô (400m · Biên ≥25°)</option>
+            <option value="ocean" selected>Đại Dương Sâu (800m · Biên ≥45°)</option>
+            <option value="mariana">Vực Mariana (1200m · Biên ≥65°)</option>
+          </select>
+        </label>
+
+        <label class="ctrl-pill">
+          <span>Đo độ sâu</span>
+          <select id="scaleModeSelect" title="Chọn cách ánh xạ biên tay cầm xuống đáy biển">
+            <option value="normalized" selected>Theo 100% Max Biên Deep đã chốt</option>
+            <option value="physical">Theo góc thực lực của vùng biển</option>
+          </select>
+        </label>
+
+        <label class="ctrl-pill">
+          <span>Nút kẹp (ID6)</span>
+          <select id="gripModeSelect" title="Chức năng khi bóp cò kẹp trên tay cầm">
+            <option value="auto_reel" selected>Bóp kẹp = Gắp &amp; Tự thu cần nhận thưởng</option>
+            <option value="hold_reel">Giữ kẹp để quay tời thu cần nhận thưởng</option>
+            <option value="two_tap">Bóp lần 1: Kẹp · Bóp lần 2: Thu cần</option>
+            <option value="manual_lift">Kẹp mồi &amp; Tự nhấc tay cầm lên mặt nước</option>
+          </select>
+        </label>
+
+        <label class="ctrl-pill">
+          <span>Chế độ bàn</span>
+          <select id="laneModeSelect">
+            <option value="dual" selected>2 Tay Robot (Xanh &amp; Cam)</option>
+            <option value="solo">1 Tay Toàn Biển (Tàu Xanh)</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="match-actions">
+        <button type="button" class="btn-gold" id="startBtn">▶ Ra khơi (90s)</button>
+        <button type="button" class="btn-ghost" id="toggleCalPanelBtn" aria-expanded="true">⚙ Ngưỡng 2 tay cầm</button>
+      </div>
+    </header>
+
+    <!-- Main Deep-Sea Cross-Section Stage -->
+    <section class="stage-wrap" aria-label="Mặt cắt đại dương và thước đo ngưỡng biên sâu">
+      <canvas id="seaCanvas" width="1280" height="680"></canvas>
+    </section>
+
+    <!-- Dual-Arm Threshold Calibration & Telemetry Deck -->
+    <section class="calib-deck" id="calibDeck" aria-label="Bảng đo ngưỡng biên sâu 2 tay cầm">
+      <!-- Populated dynamically for Player 0 (Blue) and Player 1 (Orange) -->
+    </section>
+  </div>
+
+  <script src="fishing.js"></script>
+</body>
+</html>
