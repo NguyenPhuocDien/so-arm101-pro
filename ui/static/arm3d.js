@@ -77,8 +77,8 @@ function createArm3dView(canvas, controls, joints) {
   let detailedScene = null;
   let previewSync = false;
   let roleFocus = "follower";
-  let yaw = 29;
-  let elevation = 23;
+  let yaw = 4;
+  let elevation = 15;
   let zoom = 1;
   let drag = null;
   let frame = null;
@@ -312,8 +312,8 @@ function createArm3dView(canvas, controls, joints) {
     changeView(...moves[event.key]);
   });
   controls.reset.addEventListener("click", () => {
-    yaw = 29;
-    elevation = 23;
+    yaw = 4;
+    elevation = 15;
     zoom = 1;
     queueDraw();
   });

@@ -25,6 +25,9 @@ const TEMP_WARN = 55;
 const BASE_X = 172;
 const BASE_Y = 308;
 const LINK_LEN = [92, 84, 52];
+const LINK_ZERO_DEG = [0, 90, 0]; // Theo URDF: ở góc 0, cẳng tay vuông góc với bắp tay
+const LOST_MSG = "Mất kết nối tới server nội bộ: ";
+const ESTOP_MSG = "DỪNG KHẨN CẤP ";
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -59,9 +62,16 @@ const stageViews = {
 };
 
 /* ---------------- API ---------------- */
+const pendingPosts = new Set();
 async function api(url, body) {
   const opts = body === undefined ? {} : { method: "POST", body: JSON.stringify(body) };
-  const r = await fetch(url, opts);
+  const sent = fetch(url, opts);
+  if (body !== undefined && url !== "/api/estop") {
+    pendingPosts.add(sent);
+    const done = () => pendingPosts.delete(sent);
+    sent.then(done, done);
+  }
+  const r = await sent;
   let data = {};
   try { data = await r.json(); } catch {}
   if (!r.ok) throw new Error(data.error || `Lỗi máy chủ (${r.status})`);
@@ -73,20 +83,90 @@ function showFault(msg) {
   $("#banner").hidden = false;
 }
 
+const bannerStarts = text => !$("#banner").hidden && $("#bannerText").textContent.startsWith(text);
+
 async function run(fn) {
   try {
     await fn();
-    $("#banner").hidden = true;
+    if (!bannerStarts(ESTOP_MSG)) $("#banner").hidden = true;
   } catch (e) {
-    showFault(e.message);
+    dropTargets(); // Lệnh bị từ chối: thanh trượt phải quay về góc đo thật
+    if (!bannerStarts(ESTOP_MSG)) showFault(e.message);
     refresh();
   }
 }
+
+function dropTargets() {
+  targets.follower = {};
+  targets.leader = {};
+}
+
+/* ---------------- Dừng khẩn cấp ---------------- */
+let estopSeq = 0;
+let staleGesture = false; // Thao tác kéo/gõ dở dang lúc E-STOP không được gửi thành lệnh mới
+
+function assertNotStopped(seq) {
+  if (seq !== estopSeq) throw new Error("Đã dừng khẩn cấp — hủy các lệnh còn lại.");
+}
+
+async function estop() {
+  estopSeq++;
+  staleGesture = true;
+  draggingJoint = null;
+  Object.keys(moveNext).forEach(k => { delete moveNext[k]; });
+  dropTargets();
+  if (document.activeElement?.matches("input[data-joint]")) document.activeElement.blur();
+  const earlier = [...pendingPosts];
+  const slow = setTimeout(() => showFault(`${ESTOP_MSG}CHƯA ĐƯỢC XÁC NHẬN — hãy ngắt nguồn 12V ngay nếu tay còn chuyển động!`), 1500);
+  try {
+    let next = await api("/api/estop", {});
+    clearTimeout(slow);
+    // Lệnh gửi trước E-STOP có thể tới server muộn hơn và bật lại lực: chờ xong rồi dừng lần nữa
+    if (earlier.some(p => pendingPosts.has(p))) {
+      await Promise.allSettled(earlier);
+      next = await api("/api/estop", {});
+    }
+    calibState = null;
+    renderCalibWizard();
+    $("#banner").hidden = true;
+    render(next);
+    return true;
+  } catch (e) {
+    clearTimeout(slow);
+    showFault(`${ESTOP_MSG}THẤT BẠI (${e.message}) — hãy ngắt nguồn 12V ngay!`);
+    return false;
+  }
+}
+window.studioEstop = estop; // Game nhúng trong iframe gọi khi bấm Esc
 
 const fmt = v => (Math.round(Number(v) * 10) / 10).toFixed(1);
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const deg2rad = d => (d * Math.PI) / 180;
 const escapeHtml = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+/* Cập nhật tại chỗ thay cho innerHTML: nút đang bấm, đang focus hoặc danh sách đang mở không bị thay mới mỗi nhịp đo */
+function patchHtml(el, html) {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = html;
+  patchChildren(el, tpl.content);
+}
+
+function patchChildren(cur, next) {
+  const old = [...cur.childNodes];
+  const fresh = [...next.childNodes];
+  fresh.forEach((n, i) => {
+    const o = old[i];
+    if (!o) cur.append(n);
+    else if (o.nodeName !== n.nodeName) o.replaceWith(n);
+    else if (n.nodeType !== Node.ELEMENT_NODE) { if (o.data !== n.data) o.data = n.data; }
+    else {
+      [...o.attributes].forEach(a => { if (!n.hasAttribute(a.name)) o.removeAttribute(a.name); });
+      [...n.attributes].forEach(a => { if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value); });
+      patchChildren(o, n);
+    }
+  });
+  old.slice(fresh.length).forEach(o => o.remove());
+}
 
 /* ---------------- Build Joint Rack Once ---------------- */
 function buildRack() {
@@ -136,13 +216,14 @@ function solvePlanarChain(armData) {
   let x = BASE_X, y = BASE_Y, ang = -90;
   const pts = [[x, y]];
   const angles = [g("shoulder_lift"), g("elbow_flex"), g("wrist_flex")];
-  const worldAngles = [-90];
+  const worldAngles = []; // Hướng của mỗi khâu khi khớp của nó ở 0°
   angles.forEach((d, i) => {
+    ang += LINK_ZERO_DEG[i];
+    worldAngles.push(ang);
     ang += d;
     x += LINK_LEN[i] * Math.cos(deg2rad(ang));
     y += LINK_LEN[i] * Math.sin(deg2rad(ang));
     pts.push([x, y]);
-    worldAngles.push(ang);
   });
   return { pts, endAng: ang, worldAngles, grip: g("gripper"), pan: g("shoulder_pan"), roll: g("wrist_roll") };
 }
@@ -205,6 +286,11 @@ function svgPoint(evt) {
   return pt.matrixTransform(svg.getScreenCTM().inverse());
 }
 
+// Màn hình cảm ứng: kéo khớp không được biến thành cuộn trang (cuộn làm hỏng thao tác kéo giữa chừng)
+$("#armStage").addEventListener("touchstart", e => {
+  if (e.target.closest("[data-drag-joint]")) e.preventDefault();
+}, { passive: false });
+
 $("#armStage").addEventListener("pointerdown", e => {
   const h = e.target.closest("[data-drag-joint]");
   if (!h || !S || !S.connected.follower || S.backend === "observe") return;
@@ -244,7 +330,12 @@ function finishDrag() {
   if (lastVal !== null) moveJoint("follower", key, lastVal);
 }
 $("#armStage").addEventListener("pointerup", finishDrag);
-$("#armStage").addEventListener("pointercancel", finishDrag);
+$("#armStage").addEventListener("pointercancel", () => {
+  if (!draggingJoint) return;
+  delete targets.follower[draggingJoint.key];
+  draggingJoint = null;
+  refresh();
+});
 
 /* ---------------- Render Rack, Topbar, Drawer, Logs ---------------- */
 function renderRack() {
@@ -284,10 +375,9 @@ function renderRack() {
       invBtn.textContent = isInv ? "⇄ Đang đảo" : "⇄ Đảo";
     }
 
-    if ((targets[role][j.key] === undefined || readOnly || (role === "follower" && S.teleop_active)) && actual !== undefined) {
-      targets[role][j.key] = actual;
-    }
-    const tgt = targets[role][j.key] ?? 0;
+    // Chỉ giữ góc đích do người dùng đặt; còn lại bám theo góc đo để lệnh kế tiếp không xuất phát từ số cũ
+    if (readOnly) delete targets[role][j.key];
+    const tgt = targets[role][j.key] ?? actual ?? 0;
 
     const rng = $('input[type="range"]', card);
     const num = $(".deg-input", card);
@@ -451,9 +541,9 @@ function renderChrome() {
   }
 
   // Logs
-  const logs = S.logs || [];
-  const logSig = JSON.stringify(logs);
-  if (logs.length && logSig !== clearedSig) {
+  const allLogs = S.logs || [];
+  const logs = allLogs.slice(allLogs.findLastIndex(l => JSON.stringify(l) === clearedSig) + 1);
+  if (logs.length) {
     const last = logs[logs.length - 1];
     $("#latestLog").textContent = `${last.time}  ${last.message}`;
     $("#logList").innerHTML = logs.slice().reverse()
@@ -504,9 +594,9 @@ function renderQuickGuide() {
   const leaders = hwRoster?.leaders || [];
   if (leaders.length > 1) {
     const curVal = lSel.value || lPort || leaders[0].device;
-    lSel.innerHTML = leaders.map((x, idx) =>
+    patchHtml(lSel, leaders.map((x, idx) =>
       `<option value="${escapeHtml(x.device)}">Leader #${idx + 1}: ${escapeHtml(x.device)} (${x.voltage_v}V)</option>`
-    ).join("");
+    ).join(""));
     if (leaders.some(x => x.device === curVal)) lSel.value = curVal;
     lSel.hidden = false;
   } else {
@@ -674,7 +764,7 @@ function renderSp041Modal() {
       </div>
     </div>`;
   }).join("");
-  $("#sp041Cards").innerHTML = cards;
+  patchHtml($("#sp041Cards"), cards);
 }
 
 function setCalibModal(open) {
@@ -697,19 +787,32 @@ function stopCalibPolling() {
 
 function startCalibPolling() {
   stopCalibPolling();
-  calibPollTimer = setInterval(async () => {
+  let waiting = false;
+  const timer = setInterval(async () => {
     if ($("#calibModal").hidden || !calibState?.active) {
       stopCalibPolling();
       return;
     }
+    if (waiting) return;
+    waiting = true;
     try {
       const r = await api("/api/calibrate", { action: "poll" });
-      if (r.calib) {
+      if (r.calib && calibPollTimer === timer) {
         calibState = r.calib;
         renderCalibWizard();
       }
-    } catch {}
+    } catch {
+      // Lỗi đọc nhất thời thì thử lại; phiên đã bị server đóng (E-STOP, đổi chế độ) thì thoát
+      await refresh();
+      if (calibPollTimer === timer && S && !S.calib_active) {
+        calibState = null;
+        renderCalibWizard();
+      }
+    } finally {
+      waiting = false;
+    }
   }, 140);
+  calibPollTimer = timer;
 }
 
 function renderCalibWizard() {
@@ -737,7 +840,7 @@ function renderCalibWizard() {
     : `<strong>Đã chốt điểm giữa! Giờ hãy dùng tay xoay chậm từng khớp đi hết cỡ từ biên này sang biên kia.</strong><br>`
       + `Quan sát các thanh bên dưới chuyển sang màu xanh <b>Đủ biên độ</b> (riêng J5 Xoay cổ tay tự động mở đủ 360°), sau đó bấm <b>“Bước 3: Lưu hiệu chuẩn vào tay &amp; LeRobot”</b>.`;
 
-  $("#calibJointList").innerHTML = calibState.joints.map(j => {
+  patchHtml($("#calibJointList"), calibState.joints.map(j => {
     const loPct = clamp((j.min_tick / 4095) * 100, 0, 100);
     const hiPct = clamp((j.max_tick / 4095) * 100, 0, 100);
     const curPct = clamp((j.current_tick / 4095) * 100, 0, 100);
@@ -772,19 +875,23 @@ function renderCalibWizard() {
         <span>Max: ${j.max_tick}</span>
       </div>
     </div>`;
-  }).join("");
+  }).join(""));
 }
 
+const pushedSp041 = new Map(); // Cổng -> hồ sơ Studio đã ghi, để không đè lên mốc vừa Sync trong game
 function pushSp041ToSortDuoStorage(status) {
   if (!status?.sp041_state) return;
-  ["leader", "follower"].forEach((role, idx) => {
+  ["leader", "follower"].forEach(role => {
     const prof = status.sp041_state[role]?.profile;
     const port = prof?.port || status.active_ports?.[role] || status.observed_ports?.[role];
     if (prof && port && Array.isArray(prof.zero) && Array.isArray(prof.sign) && Array.isArray(prof.reference)) {
       const payload = JSON.stringify({ zero: prof.zero, reference: prof.reference, sign: prof.sign });
+      const unchanged = pushedSp041.get(port) === payload;
+      pushedSp041.set(port, payload);
       try {
-        localStorage.setItem(`six:0:${port}`, payload);
-        localStorage.setItem(`six:1:${port}`, payload);
+        [`six:0:${port}`, `six:1:${port}`].forEach(k => {
+          if (!unchanged || localStorage.getItem(k) === null) localStorage.setItem(k, payload);
+        });
       } catch {}
     }
   });
@@ -801,7 +908,8 @@ async function importSortDuoProfilesToStudio() {
     if (byPort.has(port)) continue;
     try {
       const prof = JSON.parse(localStorage.getItem(k) || "null");
-      if (prof && Array.isArray(prof.zero) && Array.isArray(prof.sign)) {
+      const same = JSON.stringify({ zero: prof?.zero, reference: prof?.reference, sign: prof?.sign }) === pushedSp041.get(port);
+      if (!same && Array.isArray(prof?.zero) && Array.isArray(prof.sign)) {
         byPort.set(port, prof);
       }
     } catch {}
@@ -810,13 +918,18 @@ async function importSortDuoProfilesToStudio() {
   if (!byPort.size || sig === lastImportedSortDuoSig) return 0;
   lastImportedSortDuoSig = sig;
   let imported = 0;
+  const failed = [];
   for (const [port, prof] of byPort.entries()) {
     try {
       S = await api("/api/sp041_import", { port, profile: prof });
       imported++;
-    } catch {}
+    } catch (e) { failed.push(`${port}: ${e.message}`); }
   }
   if (S && imported) render(S);
+  if (failed.length) {
+    lastImportedSortDuoSig = "";
+    throw new Error("Chưa đồng bộ được mốc từ Sort Duo — " + failed.join(" | "));
+  }
   return imported;
 }
 
@@ -825,6 +938,9 @@ function render(status) {
   if (S.connected?.follower && !$("#banner").hidden && ($("#bannerText").textContent || "").includes("Follower nguồn 12V")) {
     $("#banner").hidden = true;
   }
+  if (bannerStarts(LOST_MSG)) $("#banner").hidden = true;
+  $("#estopLatchBar").hidden = !S.estop_latched;
+  if (S.teleop_active || S.setup_pose_active) targets.follower = {};
   pushSp041ToSortDuoStorage(S);
   if (S.backend === "observe" && !S.connected[activeRole]) {
     activeRole = Object.keys(S.observed_ports)[0] ?? activeRole;
@@ -839,12 +955,18 @@ function render(status) {
 
 async function refresh() {
   try { render(await api("/api/status")); }
-  catch (e) { showFault("Mất kết nối tới server nội bộ: " + e.message); }
+  catch (e) {
+    if (!bannerStarts(ESTOP_MSG)) showFault(LOST_MSG + e.message);
+    $("#stBackend").textContent = "Mất kết nối server — số liệu đã cũ";
+    ["#stBackend", "#stFollower", "#stLeader"].forEach(id => { $(id).className = "st-cell"; });
+  }
 }
 
 /* ---------------- Actions ---------------- */
 function markMoving(role, joint) { movingUntil[role + joint] = Date.now() + 1200; }
 
+const moveNext = {}; // Khớp -> giá trị mới nhất chờ gửi (mỗi khớp chỉ một lệnh bay, tránh server nhận sai thứ tự)
+const moveBusy = {};
 async function moveJoint(role, joint, value) {
   if (S.backend === "observe") return;
   const [lo, hi] = S.config.joint_limits_deg[joint];
@@ -857,8 +979,22 @@ async function moveJoint(role, joint, value) {
     markMoving("follower", joint);
   }
   renderRack();
+  const key = role + joint;
+  moveNext[key] = v;
+  if (moveBusy[key]) return;
+  moveBusy[key] = true;
   await run(async () => {
-    render(await api("/api/move", { side: role, targets: { [joint]: v } }));
+    try {
+      while (moveNext[key] !== undefined) {
+        const next = moveNext[key];
+        delete moveNext[key];
+        const status = await api("/api/move", { side: role, targets: { [joint]: next } });
+        if (moveNext[key] === undefined) render(status);
+      }
+    } finally {
+      delete moveNext[key];
+      delete moveBusy[key];
+    }
   });
 }
 
@@ -966,6 +1102,12 @@ function renderAutotest(res) {
   }).join("");
 }
 
+// Server tự đưa tay sang tư thế khác hoặc đổi mốc góc: bỏ góc đích cũ trên thanh trượt
+const MOVES_ARM = new Set([
+  "autoConnect", "connect", "quickTeleop", "toggleTeleop", "oneClickReady", "calibGripper", "setupPose",
+  "sp041Release", "sp041Sync", "sp041Dir", "sp041Clear", "calibStart", "calibSave", "boundaryRun", "runAutotest",
+]);
+
 document.addEventListener("click", e => {
   if (e.target === $("#setupDrawer")) { setDrawer(false); return; }
   if (e.target === $("#autotestModal")) { setAutotestModal(false); return; }
@@ -973,6 +1115,8 @@ document.addEventListener("click", e => {
   const b = e.target.closest("[data-act]");
   if (!b || b.disabled) return;
   const { act, side } = b.dataset;
+  const seq = estopSeq;
+  if (MOVES_ARM.has(act)) dropTargets();
 
   switch (act) {
     case "backend": return run(async () => {
@@ -1032,6 +1176,7 @@ document.addEventListener("click", e => {
         const chosenLeader = (!lSel.hidden && lSel.value) ? lSel.value : undefined;
         store.set("backend", "feetech_raw");
         render(await api("/api/auto_connect", { backend: "feetech_raw", leader_port: chosenLeader }));
+        assertNotStopped(seq);
       }
       render(await api("/api/teleop", { enabled: true, sync_mode: syncMode }));
     });
@@ -1130,6 +1275,7 @@ document.addEventListener("click", e => {
         // Switch straight to real hardware if real arms are plugged in!
         store.set("backend", "feetech_raw");
         await api("/api/backend", { backend: "feetech_raw" });
+        assertNotStopped(seq);
       }
       render(await api("/api/one_click_ready", {
         leader_port: chosenLeader,
@@ -1240,8 +1386,9 @@ document.addEventListener("click", e => {
         if (frame && !frame.getAttribute("src")) frame.setAttribute("src", "/sort-duo/");
       } else if (tab !== "fishing") {
         // Auto-import any Sync profile captured while inside Sort Duo!
-        importSortDuoProfilesToStudio();
+        importSortDuoProfilesToStudio().catch(err => showFault(err.message));
       }
+      ["#fishingFrame", "#sortDuoFrame"].forEach(id => $(id).contentWindow?.dispatchEvent(new Event("studio:visibility")));
       if (tab === "camera") snap();
       if (tab === "threeD") arm3dView.update(S, activeRole);
       return;
@@ -1272,7 +1419,13 @@ document.addEventListener("click", e => {
       if (!stageViews.threeD.hidden) arm3dView.update(S, activeRole);
       return;
     }
-    case "estop": return run(async () => render(await api("/api/estop", {})));
+    case "estop": return estop();
+    case "estopReset": return run(async () => {
+      const seq = estopSeq;
+      dropTargets();
+      const next = await api("/api/estop_reset", {});
+      if (seq === estopSeq) render(next); // E-STOP bấm lại trong lúc chờ thì giữ nguyên trạng thái khóa
+    });
     case "dismiss": $("#banner").hidden = true; return;
     case "connect": return run(async () => render(await api("/api/connect", { side })));
     case "ping": return run(async () => {
@@ -1291,7 +1444,7 @@ document.addEventListener("click", e => {
     case "grip": return moveJoint("follower", "gripper", Number(b.dataset.open));
     case "nudge": {
       const step = (e.shiftKey ? 5 : 1) * Number(b.dataset.dir);
-      const cur = targets[activeRole][b.dataset.joint] ?? 0;
+      const cur = targets[activeRole][b.dataset.joint] ?? S.arms[activeRole]?.[b.dataset.joint]?.position_deg ?? 0;
       return moveJoint(activeRole, b.dataset.joint, cur + step);
     }
     case "scan": return run(async () => {
@@ -1311,7 +1464,7 @@ document.addEventListener("click", e => {
     });
     case "snap": return snap();
     case "clearLog": {
-      clearedSig = JSON.stringify(S.logs || []);
+      clearedSig = JSON.stringify((S.logs || []).at(-1) ?? null);
       renderChrome();
       return;
     }
@@ -1328,21 +1481,27 @@ document.addEventListener("input", e => {
 document.addEventListener("change", e => {
   const t = e.target;
   if (t.matches('input[type="range"][data-joint], .deg-input[data-joint]')) {
+    // Ô số bị xóa trống không phải là lệnh về 0°
+    if (staleGesture || t.value === "") { if (S) renderRack(); return; }
     moveJoint(activeRole, t.dataset.joint, t.value);
   }
 });
 
+// Bấm nút E-STOP làm ô số đang gõ dở mất focus: không để thay đổi đó thành lệnh chạy
+document.addEventListener("pointerdown", e => { staleGesture = Boolean(e.target.closest?.('[data-act="estop"]')); }, true);
+
 document.addEventListener("keydown", e => {
-  const tag = (e.target.tagName || "").toLowerCase();
-  const typing = ["input", "textarea", "select", "button"].includes(tag);
-  if (e.key === "Escape") {
-    if (!$("#setupDrawer").hidden) { setDrawer(false); return; }
-    e.preventDefault();
-    run(async () => render(await api("/api/estop", {})));
-  } else if (e.key === " " && !typing && stageViews.fishing.hidden && stageViews.sortDuo.hidden) {
-    e.preventDefault();
-    run(async () => render(await api("/api/estop", {})));
+  // Space chỉ nhường cho ô gõ chữ, ô tích và danh sách chọn; nút bấm vẫn kích hoạt được bằng Enter
+  const keepsSpace = e.target.closest?.('input[type="text"], input[type="checkbox"], textarea, select');
+  const spaceStops = e.key === " " && !keepsSpace && stageViews.fishing.hidden && stageViews.sortDuo.hidden;
+  if (e.key !== "Escape" && !spaceStops) {
+    staleGesture = false;
+    return;
   }
+  e.preventDefault();
+  if (e.repeat) return;
+  if (!$("#setupDrawer").hidden) setDrawer(false);
+  estop();
 });
 
 /* ---------------- Camera ---------------- */

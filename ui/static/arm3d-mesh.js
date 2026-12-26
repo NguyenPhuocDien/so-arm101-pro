@@ -4,8 +4,8 @@ import { STLLoader } from "./vendor/three/STLLoader.js";
 const root = "/static/so101/";
 const jointNames = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"];
 const arms = {
-  follower: { file: "so101_new_calib.urdf", shell: 0x31adff, accent: 0x50ccff, label: "Follower 12V" },
-  leader: { file: "so101_new_calib.urdf", shell: 0xff8637, accent: 0xf6bd68, label: "Leader 5V" },
+  follower: { file: "so101_new_calib.urdf", shell: 0xecebe6, accent: 0x50ccff, label: "Follower 12V", x: 0.19, y: -0.01, heading: 188 },
+  leader: { file: "so101_leader_new_calib.urdf", shell: 0x1d1f24, accent: 0xf6bd68, label: "Leader 5V", x: 0.01, y: 0.19, heading: 180 },
 };
 const geometries = new Map();
 const stl = new STLLoader();
@@ -62,14 +62,179 @@ function labelSprite(text, color) {
   return sprite;
 }
 
+function solid(geometry, color, roughness = 0.5, metalness = 0.05) {
+  const mesh = new THREE.Mesh(geometry, color.isMaterial ? color : new THREE.MeshStandardMaterial({ color, roughness, metalness }));
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+/* Cặp dây servo đỏ/trắng chạy dọc từng khâu, từ khớp trước tới khớp sau */
+function addWires(joints, links) {
+  const names = { shoulder_link: "shoulder_lift", upper_arm_link: "elbow_flex", lower_arm_link: "wrist_flex", wrist_link: "wrist_roll" };
+  for (const [linkName, jointName] of Object.entries(names)) {
+    const end = joints.get(jointName).anchor.position;
+    const side = new THREE.Vector3(0, 0, 1).cross(end);
+    if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
+    side.normalize();
+    [[0xc8202a, 0.022], [0xe9e9e9, 0.0255]].forEach(([color, offset]) => {
+      const mid = end.clone().multiplyScalar(0.5).addScaledVector(side, offset * 1.5);
+      mid.z += offset * 0.6;
+      const curve = new THREE.CatmullRomCurve3([
+        side.clone().multiplyScalar(offset * 0.4), mid, end.clone().addScaledVector(side, offset * 0.4),
+      ]);
+      links.get(linkName).add(solid(new THREE.TubeGeometry(curve, 24, 0.0013, 6), color, 0.4));
+    });
+  }
+}
+
+/* Camera cổ tay nhìn xuống hai ngón kẹp (URDF không có chi tiết này) */
+function addWristCamera(link, shell, hardware) {
+  const mount = solid(new THREE.BoxGeometry(0.03, 0.04, 0.008), shell);
+  mount.position.set(0, 0.04, -0.012);
+  const board = solid(new THREE.BoxGeometry(0.038, 0.008, 0.038), shell);
+  board.position.set(0, 0.062, -0.02);
+  const lens = solid(new THREE.CylinderGeometry(0.0095, 0.0095, 0.024, 24), hardware);
+  lens.rotation.x = Math.PI / 2;
+  lens.position.set(0, 0.062, -0.047);
+  const glass = solid(new THREE.CylinderGeometry(0.0055, 0.0055, 0.003, 20), 0x2b4a7a, 0.08, 0.6);
+  glass.rotation.x = Math.PI / 2;
+  glass.position.set(0, 0.062, -0.0602);
+  link.add(mount, board, lens, glass);
+}
+
+/* Kẹp bàn màu cam ở đế */
+function addClamp(group, floor) {
+  const body = solid(new THREE.BoxGeometry(0.028, 0.022, 0.012), 0xf28c18);
+  body.position.set(0.048, -0.022, -floor + 0.006);
+  const knob = solid(new THREE.CylinderGeometry(0.008, 0.008, 0.02, 20), 0xf28c18);
+  knob.rotation.z = Math.PI / 2;
+  knob.position.set(0.07, -0.022, -floor + 0.012);
+  group.add(body, knob);
+}
+
+function canvasTexture(width, height, paint) {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  paint(canvas.getContext("2d"), width, height);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  return texture;
+}
+
+function buildStudio(scene) {
+  let seed = 7;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647; // vân gỗ giống nhau mỗi lần mở
+
+  const wood = canvasTexture(1024, 640, (ctx, w, h) => {
+    ctx.fillStyle = "#4a2517";
+    ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 620; i++) {
+      const y = random() * h;
+      ctx.strokeStyle = random() > 0.5 ? `rgba(20,7,3,${0.1 + random() * 0.3})` : `rgba(160,90,52,${0.06 + random() * 0.18})`;
+      ctx.lineWidth = 0.6 + random() * 3;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.bezierCurveTo(w * 0.33, y + random() * 22 - 11, w * 0.66, y + random() * 22 - 11, w, y + random() * 16 - 8);
+      ctx.stroke();
+    }
+  });
+  const table = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.85, 0.05), new THREE.MeshStandardMaterial({ map: wood, roughness: 0.34, metalness: 0.05 }));
+  table.position.set(0, 0.04, -0.026);
+  table.receiveShadow = true;
+  scene.add(table);
+
+  const matTexture = canvasTexture(1024, 620, (ctx, w, h) => {
+    ctx.fillStyle = "#0c2350";
+    ctx.beginPath();
+    ctx.roundRect(0, 0, w, h, 40);
+    ctx.fill();
+    ctx.strokeStyle = "#1f3d74";
+    ctx.lineWidth = 8;
+    ctx.stroke();
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#c8e02c";
+    ctx.font = "700 118px system-ui";
+    ctx.fillText("SO-ARM101", w / 2, h * 0.68);
+    ctx.fillStyle = "#f3f6fb";
+    ctx.font = "700 70px system-ui";
+    ctx.fillText("AI ROBOTICS LAB", w / 2, h * 0.85);
+  });
+  const mat = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.206), new THREE.MeshStandardMaterial({ map: matTexture, roughness: 0.92, transparent: true }));
+  mat.position.set(-0.07, -0.13, 0.0006);
+  mat.receiveShadow = true;
+  scene.add(mat);
+
+  for (const [x, y] of [[-0.075, -0.125], [-0.047, -0.14]]) {
+    const ball = solid(new THREE.SphereGeometry(0.0155, 32, 24), 0xd3101b, 0.18);
+    ball.position.set(x, y, 0.0162);
+    scene.add(ball);
+  }
+  // Quả dâu nằm nghiêng trên thảm: thân tiện tròn, lá ở cuống, hạt li ti
+  const outline = [[0, -0.019], [0.006, -0.015], [0.012, -0.006], [0.0155, 0.004], [0.0145, 0.011], [0.009, 0.015], [0, 0.016]];
+  const strawberry = new THREE.Group();
+  strawberry.add(solid(new THREE.LatheGeometry(outline.map(([r, y]) => new THREE.Vector2(r, y)), 32), 0xd8202c, 0.28));
+  for (let i = 0; i < 6; i++) {
+    const leaf = solid(new THREE.ConeGeometry(0.004, 0.014, 8), 0x2f8a32);
+    const angle = i * Math.PI / 3;
+    leaf.position.set(Math.cos(angle) * 0.007, 0.0165, Math.sin(angle) * 0.007);
+    leaf.rotation.set(Math.sin(angle) * 1.35, 0, -Math.cos(angle) * 1.35);
+    strawberry.add(leaf);
+  }
+  for (let i = 0; i < 40; i++) {
+    const row = 1 + Math.floor(random() * 4), angle = random() * Math.PI * 2;
+    const seedDot = solid(new THREE.SphereGeometry(0.0008, 6, 6), 0xf2d35a, 0.4);
+    seedDot.position.set(Math.cos(angle) * outline[row][0], outline[row][1], Math.sin(angle) * outline[row][0]);
+    strawberry.add(seedDot);
+  }
+  strawberry.position.set(-0.185, -0.11, 0.0155);
+  strawberry.rotation.set(0.25, 0, 1.2);
+  scene.add(strawberry);
+  for (const [y, tilt] of [[-0.078, 0.06], [-0.093, -0.03]]) {
+    const pen = new THREE.Group();
+    const barrel = solid(new THREE.CylinderGeometry(0.0062, 0.0062, 0.14, 16), 0xeeeeea);
+    const cap = solid(new THREE.CylinderGeometry(0.0068, 0.0068, 0.034, 16), 0x15161a);
+    cap.position.y = 0.066;
+    const end = cap.clone();
+    end.position.y = -0.066;
+    pen.add(barrel, cap, end);
+    pen.rotation.z = Math.PI / 2 + tilt;
+    pen.position.set(-0.06, y, 0.007);
+    scene.add(pen);
+  }
+
+  const curtain = canvasTexture(2048, 512, (ctx, w, h) => {
+    for (let x = 0; x < w; x++) {
+      const a = x / w * Math.PI * 2;
+      const fold = Math.max(0, Math.sin(a * 46 + 2.4 * Math.sin(a * 7)));
+      const side = 0.5 + 0.5 * Math.cos(a * 2 - 0.9); // sáng hơn về một phía như ảnh chụp
+      const light = 0.18 + fold * (0.3 + 0.9 * side * side);
+      ctx.fillStyle = `rgb(${Math.round(4 + 8 * light)},${Math.round(8 + 72 * light)},${Math.round(14 + 140 * light)})`;
+      ctx.fillRect(x, 0, 1, h);
+    }
+    const shade = ctx.createLinearGradient(0, 0, 0, h);
+    shade.addColorStop(0, "rgba(0,0,0,0.1)");
+    shade.addColorStop(1, "rgba(0,0,0,0.55)");
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, w, h);
+  });
+  const backdrop = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.3, 3, 72, 1, true),
+    new THREE.MeshBasicMaterial({ map: curtain, side: THREE.BackSide, toneMapped: false }));
+  backdrop.rotation.x = Math.PI / 2;
+  backdrop.position.z = 0.4;
+  scene.add(backdrop);
+}
+
 async function loadArm(info) {
   const response = await fetchAsset(info.file);
   const robot = new DOMParser().parseFromString(await response.text(), "application/xml").documentElement;
   if (robot.localName !== "robot") throw new Error(`URDF không hợp lệ: ${info.file}.`);
   const links = new Map();
   const joints = new Map();
-  const hardware = new THREE.MeshStandardMaterial({ color: 0x262c37, roughness: 0.50, metalness: 0.24 });
-  const shell = new THREE.MeshStandardMaterial({ color: info.shell, roughness: 0.57, metalness: 0.03 });
+  const hardware = new THREE.MeshStandardMaterial({ color: 0x121317, roughness: 0.42, metalness: 0.20 });
+  const shell = new THREE.MeshStandardMaterial({ color: info.shell, roughness: 0.46, metalness: 0.03 });
 
   await Promise.all([...robot.children].filter(element => element.localName === "link").map(async element => {
     const link = new THREE.Group();
@@ -102,13 +267,19 @@ async function loadArm(info) {
     });
   }
 
+  addWires(joints, links);
+  if (info.label.startsWith("Follower")) addWristCamera(links.get("gripper_link"), shell, hardware);
+
   const group = new THREE.Group();
   const baseRoot = links.get("base_link");
   // Match `stage.mjs` orientation (`root.rotation.z = Math.PI / 2`) so both arms face forward!
   baseRoot.rotation.z = Math.PI / 2;
-  group.add(baseRoot);
+  const robotRoot = new THREE.Group();
+  robotRoot.rotation.z = THREE.MathUtils.degToRad(info.heading - 90);
+  robotRoot.add(baseRoot);
+  group.add(robotRoot);
   const name = labelSprite(info.label, `#${info.accent.toString(16)}`);
-  name.position.set(0, -0.16, 0.025);
+  name.position.set(0.01, -0.15, 0.004);
   group.add(name);
 
   const ring = new THREE.LineLoop(
@@ -127,7 +298,8 @@ async function loadArm(info) {
   markers.renderOrder = 2;
   group.updateMatrixWorld(true);
   const floor = -new THREE.Box3().setFromObject(links.get("base_link")).min.z;
-  return { group, floor, joints, markers };
+  addClamp(group, floor);
+  return { group, floor, joints, markers, name, x: info.x, y: info.y };
 }
 
 export async function createDetailedScene(host) {
@@ -140,25 +312,13 @@ export async function createDetailedScene(host) {
   renderer.toneMappingExposure = 1.24;
   renderer.shadowMap.enabled = true;
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x192638);
-  scene.fog = new THREE.Fog(0x192638, 2.25, 4.0);
-  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.02, 8);
+  scene.background = new THREE.Color(0x05080d);
+  const camera = new THREE.PerspectiveCamera(28, 1, 0.02, 12);
   camera.up.set(0, 0, 1);
+  buildStudio(scene);
 
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), new THREE.MeshStandardMaterial({ color: 0x253447, roughness: 0.88 }));
-  floor.receiveShadow = true;
-  floor.position.z = -0.002;
-  scene.add(floor);
-
-  const grid = new THREE.GridHelper(3, 30, 0x566a80, 0x3d5068);
-  grid.rotation.x = Math.PI / 2;
-  grid.position.z = 0.0005;
-  grid.material.transparent = true;
-  grid.material.opacity = 0.24;
-  scene.add(grid);
-
-  scene.add(new THREE.HemisphereLight(0xe4efff, 0x6b7890, 1.9));
-  const key = new THREE.DirectionalLight(0xfff3e0, 2.8);
+  scene.add(new THREE.HemisphereLight(0xeef3ff, 0x3a2a22, 1.25));
+  const key = new THREE.DirectionalLight(0xfff3e0, 2.9);
   key.position.set(-0.8, -0.7, 1.3);
   key.castShadow = true;
   key.shadow.mapSize.set(1024, 1024);
@@ -194,16 +354,15 @@ export async function createDetailedScene(host) {
         renderer.setSize(width, height, false);
         previousSize = size;
       }
-      const span = Math.max(roles.length > 1 ? 0.72 : 0.53, (roles.length > 1 ? 1.12 : 0.66) * height / width) / zoom;
-      camera.left = -span * width / height / 2;
-      camera.right = -camera.left;
-      camera.top = span / 2;
-      camera.bottom = -camera.top;
+      const two = roles.length > 1;
+      camera.aspect = width / height;
       camera.updateProjectionMatrix();
+      const fit = Math.max(two ? 0.5 : 0.53, (two ? 0.68 : 0.62) / camera.aspect);
+      const distance = fit / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / zoom;
       const heading = THREE.MathUtils.degToRad(yaw);
-      const tilt = THREE.MathUtils.degToRad(elevation + 4);
-      target.set(0.0, 0.08, 0.16);
-      camera.position.set(1.7 * Math.sin(heading) * Math.cos(tilt), -1.7 * Math.cos(heading) * Math.cos(tilt), 1.7 * Math.sin(tilt));
+      const tilt = THREE.MathUtils.degToRad(Math.max(2, elevation));
+      target.set(two ? 0.01 : -0.11, 0.01, 0.15);
+      camera.position.set(Math.sin(heading) * Math.cos(tilt), -Math.cos(heading) * Math.cos(tilt), Math.sin(tilt)).multiplyScalar(distance);
       camera.position.add(target);
       camera.lookAt(target);
 
@@ -213,8 +372,8 @@ export async function createDetailedScene(host) {
         model.group.visible = visible;
         model.markers.visible = visible;
         if (!visible) continue;
-        const index = roles.indexOf(role);
-        model.group.position.set(roles.length > 1 ? (index ? 0.25 : -0.25) : 0, 0, model.floor);
+        model.name.visible = roles.length > 1; // một tay: ô "Hiển thị" đã ghi tên, nhãn chỉ che vật
+        model.group.position.set(roles.length > 1 ? model.x : 0, roles.length > 1 ? model.y : 0, model.floor);
         jointNames.forEach((joint, i) => {
           const { axis, revolute, min, max } = model.joints.get(joint);
           const angle = i === 5

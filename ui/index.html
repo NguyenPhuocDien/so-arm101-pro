@@ -75,6 +75,12 @@
       <button type="button" class="fault-close" data-act="dismiss">Đã hiểu</button>
     </div>
 
+    <!-- E-STOP latch: moves are refused until the operator unlocks on purpose -->
+    <div class="fault-bar" id="estopLatchBar" role="status" hidden>
+      <span>Đang khóa sau dừng khẩn cấp: Follower không nhận lệnh. Kiểm tra quanh tay đã an toàn rồi mới mở khóa. Tay chưa có lực, sẽ giữ lực lại ở lệnh di chuyển kế tiếp.</span>
+      <button type="button" class="fault-close" data-act="estopReset">Mở khóa</button>
+    </div>
+
     <!-- Guided Real-Hardware Assistant + 1-Button Ronin Auto-Reset & Sync (Strictly hidden in Simulation!) -->
     <section class="ronin-hero" id="roninHeroBar" aria-label="Tự động Reset Gốc và Đồng Bộ 1 chạm kiểu Gimbal DJI Ronin" hidden>
       <div class="ronin-hero-main">
@@ -370,7 +376,10 @@
           <h2>Kết nối phần cứng</h2>
           <p class="drawer-sub">Cấu hình cổng USB và kiểm tra 6 động cơ STS3215 trên mỗi cánh tay</p>
         </div>
-        <button type="button" class="icon-close" data-act="toggleSetup" aria-label="Đóng bảng kết nối">✕</button>
+        <div class="btn-pair">
+          <button type="button" class="estop-btn" data-act="estop">Dừng khẩn cấp</button>
+          <button type="button" class="icon-close" data-act="toggleSetup" aria-label="Đóng bảng kết nối">✕</button>
+        </div>
       </div>
 
       <div class="safety-box">
@@ -396,11 +405,11 @@
         <div class="port-grid">
           <label class="form-field">
             <span>Cổng Follower (12V)</span>
-            <input type="text" id="followerPort" name="followerPort" class="mono" placeholder="Ví dụ: COM11…" autocomplete="off" spellcheck="false">
+            <input type="text" id="followerPort" name="followerPort" class="mono" placeholder="Ví dụ: COM13…" autocomplete="off" spellcheck="false">
           </label>
           <label class="form-field">
             <span>Cổng Leader (5V)</span>
-            <input type="text" id="leaderPort" name="leaderPort" class="mono" placeholder="Ví dụ: COM12…" autocomplete="off" spellcheck="false">
+            <input type="text" id="leaderPort" name="leaderPort" class="mono" placeholder="Ví dụ: COM11…" autocomplete="off" spellcheck="false">
           </label>
         </div>
         <button type="button" class="btn-primary" data-act="savePorts" style="margin-top:10px;">Lưu cổng vào cấu hình</button>
@@ -441,7 +450,10 @@
           <h2>Tự kiểm tra 6 khớp (Chuẩn Gimbal)</h2>
           <p class="drawer-sub">Tự động đo nhiễu encoder, giới hạn EEPROM, tải trọng cân bằng tĩnh và độ rơ cơ khí từng khớp</p>
         </div>
-        <button type="button" class="icon-close" data-act="toggleAutotest" aria-label="Đóng bảng tự kiểm tra">✕</button>
+        <div class="btn-pair">
+          <button type="button" class="estop-btn" data-act="estop">Dừng khẩn cấp</button>
+          <button type="button" class="icon-close" data-act="toggleAutotest" aria-label="Đóng bảng tự kiểm tra">✕</button>
+        </div>
       </div>
 
       <div class="autotest-controls">
@@ -493,7 +505,10 @@
           <h2>Sync 6 khớp chuẩn SP041</h2>
           <p class="drawer-sub">Quy luật gốc SO-101: đặt tay tại mốc cuối hành trình để lấy mốc, sau đó rời mốc 2–90° để hệ thống tự nhận chiều cho cả 6 ID</p>
         </div>
-        <button type="button" class="icon-close" data-act="toggleSp041" aria-label="Đóng bảng Sync SP041">✕</button>
+        <div class="btn-pair">
+          <button type="button" class="estop-btn" data-act="estop">Dừng khẩn cấp</button>
+          <button type="button" class="icon-close" data-act="toggleSp041" aria-label="Đóng bảng Sync SP041">✕</button>
+        </div>
       </div>
 
       <div class="calib-instruction">
@@ -535,7 +550,10 @@
           <h2>Hiệu chuẩn trực quan 1:1 (Chuẩn LeRobot)</h2>
           <p class="drawer-sub">Thay thế hoàn toàn lệnh dòng lệnh: tự nhả lực, chốt điểm giữa và nhìn thanh tiến trình khi xoay hết hành trình từng khớp</p>
         </div>
-        <button type="button" class="icon-close" data-act="closeCalib" aria-label="Đóng bảng hiệu chuẩn">✕</button>
+        <div class="btn-pair">
+          <button type="button" class="estop-btn" data-act="estop">Dừng khẩn cấp</button>
+          <button type="button" class="icon-close" data-act="closeCalib" aria-label="Đóng bảng hiệu chuẩn">✕</button>
+        </div>
       </div>
 
       <div class="autotest-controls" id="calibPickerBox">
