@@ -500,7 +500,11 @@ function renderChrome() {
   const heroOc = $("#heroOneClickBtn");
   if (topOc) {
     topOc.disabled = busyReset;
-    topOc.textContent = S.one_click_progress ? "⏳ Đang tự cân & về gốc…" : "⚡ Reset Gốc & Đồng Bộ";
+    topOc.textContent = S.one_click_progress ? "⏳ Đang tự cân & về gốc…"
+      : isMock ? "⚡ Reset tay ảo & Đồng Bộ" : "⚡ Reset Gốc & Đồng Bộ";
+    topOc.title = isMock
+      ? "Chỉ đưa tay ảo về gốc và bật bám ảo. Muốn reset tay thật, chọn một chế độ Thực tế trước."
+      : "Tự nhận cổng, đưa Follower 12V về Vị trí Gốc, Auto-Tune PID và đồng bộ mượt với tay Leader 5V";
   }
   if (heroOc) {
     heroOc.disabled = busyReset;
@@ -1217,7 +1221,9 @@ document.addEventListener("click", e => {
         return;
       }
       const syncMode = $("#syncModeSelect")?.value || "auto_1to1";
-      const bothReady = ["feetech_raw", "lerobot"].includes(S.backend) && S.connected.follower && S.connected.leader;
+      // Đang mô phỏng thì chỉ bật bám ảo; nối tay thật là việc của nút kết nối
+      const simulation = S.backend === "mock";
+      const bothReady = simulation || (["feetech_raw", "lerobot"].includes(S.backend) && S.connected.follower && S.connected.leader);
       if (!bothReady) {
         const lSel = $("#quickLeaderSelect");
         const chosenLeader = (!lSel.hidden && lSel.value) ? lSel.value : undefined;
@@ -1225,7 +1231,7 @@ document.addEventListener("click", e => {
         render(await api("/api/auto_connect", { backend: "feetech_raw", leader_port: chosenLeader }));
         assertNotStopped(seq);
       }
-      render(await api("/api/teleop", { enabled: true, sync_mode: syncMode }));
+      render(await api("/api/teleop", { enabled: true, sync_mode: syncMode, simulation }));
     });
     case "toggleSp041": {
       setSp041Modal($("#sp041Modal").hidden);
@@ -1318,19 +1324,14 @@ document.addEventListener("click", e => {
       const lSel = $("#quickLeaderSelect");
       const chosenLeader = (lSel && !lSel.hidden && lSel.value) ? lSel.value : undefined;
       const syncMode = $("#syncModeSelect")?.value || "auto_1to1";
-      if (S.backend === "mock") {
-        // Switch straight to real hardware if real arms are plugged in!
-        store.set("backend", "feetech_raw");
-        await api("/api/backend", { backend: "feetech_raw" });
-        assertNotStopped(seq);
-      }
       teleopAsked = true;
       render(await api("/api/one_click_ready", {
         leader_port: chosenLeader,
         sync_mode: syncMode,
         enable_teleop: true,
+        simulation: S.backend === "mock",
       }));
-      refreshHardwareRoster();
+      if (S.backend !== "mock") refreshHardwareRoster(); // dò phần cứng là mở COM
     });
     case "reclutch": return run(async () => {
       render(await api("/api/reclutch", {}));
@@ -1349,7 +1350,7 @@ document.addEventListener("click", e => {
     case "toggleTeleop": return run(async () => {
       const syncMode = $("#syncModeSelect")?.value || "auto_1to1";
       teleopAsked = !S.teleop_active;
-      render(await api("/api/teleop", { enabled: teleopAsked, sync_mode: syncMode }));
+      render(await api("/api/teleop", { enabled: teleopAsked, sync_mode: syncMode, simulation: S.backend === "mock" }));
     });
     case "toggleSetup": {
       setDrawer($("#setupDrawer").hidden);

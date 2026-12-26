@@ -260,6 +260,11 @@ class ControllerState:
                 self.log(f"Da chuyen sang backend: {backend.upper()}. Hay bam Ket noi Follower / Leader.")
             return self.get_status()
 
+    def _check_simulation(self, simulation: bool | None) -> None:
+        """Trang gửi kèm chế độ nó đang hiện. Lệch với server (tab khác vừa đổi) thì từ chối thay vì chạy nhầm tay."""
+        if simulation is not None and simulation is not (self.backend == "mock"):
+            raise RuntimeError("Chế độ Mô phỏng/Thực tế vừa thay đổi ở nơi khác. Xem lại chế độ rồi bấm lại.")
+
     @staticmethod
     def _role_from_voltage(volts: float) -> str | None:
         """12V arm = Follower, 5V arm = Leader. Voltage is the source of truth, not the COM port."""
@@ -925,6 +930,7 @@ class ControllerState:
         sync_mode: str | None = None,
         epoch: int | None = None,
         off_count: int | None = None,
+        simulation: bool | None = None,
     ) -> dict[str, Any]:
         epoch = self._stop_epoch if epoch is None else epoch
         if not enabled:
@@ -938,6 +944,7 @@ class ControllerState:
                 self.stop_teleop("nguoi dung tat")
                 return status()
             self._check_epoch(epoch)
+            self._check_simulation(simulation)
             if off_count != self._teleop_off_count:
                 raise MotionCancelled("Không bật Teleop vì vừa có yêu cầu tắt.")
             if self.backend == "observe":
@@ -1513,6 +1520,7 @@ class ControllerState:
         leader_port: str | None = None,
         sync_mode: str = "auto_1to1",
         enable_teleop: bool = True,
+        simulation: bool | None = None,
     ) -> dict[str, Any]:
         """1-Button DJI Ronin-style Hardware Auto-Connect, Origin Reset, Stiffness Auto-Tune & Leader Sync!"""
         if sync_mode not in ("auto_1to1", "clutch"):
@@ -1521,6 +1529,7 @@ class ControllerState:
         off_count = self._teleop_off_count
         with self.lock:
             self._check_epoch(epoch)
+            self._check_simulation(simulation)
             self.stop_teleop("bắt đầu Auto-Reset & Đồng bộ 1 chạm")
             if self._setup_thread is not None:
                 raise RuntimeError("Cánh tay đang thực hiện quy trình chuyển động khác. Nhấn Esc nếu cần dừng.")

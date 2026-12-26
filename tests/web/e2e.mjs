@@ -137,6 +137,38 @@ await test("mock: kết nối, điều khiển, teleop, dừng khẩn", async ()
   ok(await until(async () => { const s = await status(); return !s.teleop_active && stops(s) === 2; }), "nút dừng khẩn không chạy");
 });
 
+await test("mô phỏng: Reset và Teleop chỉ đổi tay ảo, không mở COM, không đổi chế độ", async () => {
+  await go("/device");
+  await page.waitForSelector("[data-jcard]", { state: "attached" });
+  await page.evaluate(() => localStorage.setItem("so101s.backend", '"mock"'));
+  const before = serialAttempts().length;
+  for (const act of ["oneClickReady", "quickTeleop"]) {
+    await page.evaluate(() => fetch("/api/teleop", { method: "POST", body: '{"enabled":false}' }));
+    ok(await until(() => page.evaluate(() => S.backend === "mock" && !S.teleop_active)), "chưa về trạng thái đầu");
+    await page.fill('.deg-input[data-joint="elbow_flex"]', "30");
+    await page.keyboard.press("Enter");
+    ok(await until(async () => (await status()).arms.follower.elbow_flex.position_deg === 30), "không đặt được tư thế thử");
+    requests.length = 0;
+    if (act === "oneClickReady") {
+      ok((await page.textContent("#topOneClickBtn")).includes("tay ảo"), "nút không ghi là tay ảo");
+      await page.click("#topOneClickBtn");
+    } else await page.evaluate(() => document.querySelector("#quickTeleopBtn").click()); // nút này ẩn khi mô phỏng
+    ok(await until(async () => (await status()).teleop_active), act + ": teleop ảo không bật");
+    const s = await status();
+    ok(s.backend === "mock", act + ": đổi chế độ sang " + s.backend);
+    if (act === "oneClickReady") ok(s.arms.follower.elbow_flex.position_deg !== 30, "tay ảo không về gốc");
+    ok(!posts().some(r => /backend|auto_connect|connect$/.test(r)), posts().join(" | "));
+  }
+  ok(serialAttempts().length === before, "mở COM: " + serialAttempts().join());
+  ok(await page.evaluate(() => localStorage["so101s.backend"]) === '"mock"', "chế độ đã lưu bị đổi");
+  // Trang đang hiện "Thực tế" nhưng server ở mô phỏng, hoặc ngược lại: từ chối
+  for (const path of ["/api/one_click_ready", "/api/teleop"]) {
+    const r = await page.evaluate(p => fetch(p, { method: "POST", body: '{"enabled":true,"simulation":false}' }).then(r => r.status), path);
+    ok(r >= 400, path + " không từ chối khi lệch chế độ: " + r);
+  }
+  await page.evaluate(() => fetch("/api/teleop", { method: "POST", body: '{"enabled":false}' }));
+});
+
 await test("rời trang thiết bị thì teleop của trang đó tắt", async () => {
   await go("/device");
   await page.waitForSelector("[data-jcard]", { state: "attached" });

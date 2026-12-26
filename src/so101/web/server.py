@@ -316,13 +316,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(STATE.acknowledge_estop(epoch, STATE.setup_pose(body["action"])))
             elif self.path == "/api/teleop":
                 enabled = _flag(body, "enabled", False)
-                res = STATE.set_teleop(enabled, sync_mode=body.get("sync_mode"))
+                res = STATE.set_teleop(
+                    enabled, sync_mode=body.get("sync_mode"), simulation=body.get("simulation")
+                )
                 self._send_json(STATE.acknowledge_estop(epoch, res) if enabled else res)
             elif self.path == "/api/one_click_ready":
                 res = STATE.one_click_reset_and_sync(
                     leader_port=body.get("leader_port"),
                     sync_mode=body.get("sync_mode", "auto_1to1"),
                     enable_teleop=_flag(body, "enable_teleop", True),
+                    simulation=body.get("simulation"),
                 )
                 self._send_json(STATE.acknowledge_estop(epoch, res))
             elif self.path == "/api/reclutch":

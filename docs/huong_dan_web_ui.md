@@ -23,7 +23,7 @@ Bảng điều khiển trước đây nằm ở `/`, nay ở `/device`.
 
 Mở trang không mở cổng COM. Cổng chỉ được mở khi người vận hành bấm:
 
-- **`/device`:** nút kết nối, hoặc chọn một chế độ "Thực tế". Riêng việc chọn chế độ đã dò các cổng USB để đọc điện áp. Server mới chạy luôn ở **Mô phỏng**, nhưng nút **⚡ Reset Gốc & Đồng Bộ** tự chuyển sang tay thật và làm Follower di chuyển, kể cả khi đang ở Mô phỏng.
+- **`/device`:** nút kết nối, hoặc chọn một chế độ "Thực tế". Riêng việc chọn chế độ đã dò các cổng USB để đọc điện áp. Server mới chạy luôn ở **Mô phỏng**. Ở chế độ này nút **⚡ Reset tay ảo & Đồng Bộ** chỉ đổi trạng thái ảo. Muốn reset tay thật: chọn một chế độ "Thực tế" trước, rồi bấm **⚡ Reset Gốc & Đồng Bộ**; khi đó Follower sẽ di chuyển.
 - **Câu cá:** nút **Kết nối tay thật**. Nút này dò mọi tay đang cắm, rồi nối cổng đã lưu hoặc tay Leader 5V tìm thấy.
 - **Sort Duo:** nút **Kết nối tay thật**. Lần đầu nút này mở bảng chọn COM; khi đã có cổng lưu thì nối thẳng cổng đó.
 
