@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "so101-studio"
+version = "0.1.0"
+description = "Điều khiển, mô phỏng, trò chơi và thu dữ liệu cho SO-ARM101 Pro"
+readme = "README.md"
+requires-python = ">=3.12"
+# lerobot cài riêng từ thư mục lerobot/ (có bản vá), xem docs/third_party.md
+dependencies = ["pyserial"]
+
+[project.optional-dependencies]
+vla = ["anthropic>=1"]
+mcp = ["mcp>=2"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+so101 = ["web/pages/*", "web/static/**/*", "collection/*.html"]
+
+[tool.ruff]
+line-length = 140
+src = ["src"]
+extend-exclude = ["lerobot", "vendor", "docs"]

@@ -10,14 +10,13 @@ param(
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "ports_config.ps1")
 $python = Join-Path $PSScriptRoot "..\.venv\Scripts\python.exe"
-$script = Join-Path $PSScriptRoot "fast_bimanual_teleop.py"
 
 if ($Mode -eq "single") {
     if ($FOLLOWER_PORT -like "COM_REPLACE_*" -or $LEADER_PORT -like "COM_REPLACE_*") {
         throw "Vui long dien FOLLOWER_PORT va LEADER_PORT trong scripts\ports_config.ps1!"
     }
     $cliArgs = @(
-        $script, "--mode", "single",
+        "-m", "so101.tools.fast_teleop", "--mode", "single",
         "--follower_port", $FOLLOWER_PORT,
         "--leader_port", $LEADER_PORT,
         "--follower_id", $FOLLOWER_ID,
@@ -27,7 +26,7 @@ if ($Mode -eq "single") {
     )
 } else {
     $cliArgs = @(
-        $script, "--mode", $Mode,
+        "-m", "so101.tools.fast_teleop", "--mode", $Mode,
         "--follower_id", $BIMANUAL_FOLLOWER_ID,
         "--leader_id", $BIMANUAL_LEADER_ID,
         "--fps", $Fps, "--alpha", $Alpha,

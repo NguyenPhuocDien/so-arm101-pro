@@ -1,0 +1,70 @@
+diff --git a/src/lerobot/motors/motors_bus.py b/src/lerobot/motors/motors_bus.py
+index c1f1ba4..1e981ba 100644
+--- a/src/lerobot/motors/motors_bus.py
++++ b/src/lerobot/motors/motors_bus.py
+@@ -879,7 +879,8 @@ class SerialMotorsBus(MotorsBusBase):
+         """Record the range each selected motor is moved through by hand, until ENTER.
+ 
+         The joints are moved by hand, with the torque off, while a live table shows the
+-        positions.
++        positions. When the live table is shown, ENTER only finishes the recording
++        after every selected motor has moved.
+ 
+         Args:
+             motors (`str | int | Sequence[str | int]`, *optional*):
+@@ -905,20 +906,24 @@ class SerialMotorsBus(MotorsBusBase):
+             positions = self.sync_read("Present_Position", motor_names, normalize=False, num_retry=5)
+             mins = {motor: min(positions[motor], min_) for motor, min_ in mins.items()}
+             maxes = {motor: max(positions[motor], max_) for motor, max_ in maxes.items()}
++            unmoved = [motor for motor in motor_names if mins[motor] == maxes[motor]]
+ 
+             if display_values:
+                 print("\n-------------------------------------------")
+                 print(f"{'NAME':<15} | {'MIN':>6} | {'POS':>6} | {'MAX':>6}")
+                 for motor in motor_names:
+                     print(f"{motor:<15} | {mins[motor]:>6} | {positions[motor]:>6} | {maxes[motor]:>6}")
++                if unmoved:
++                    print(f"\033[2KStill waiting for movement: {', '.join(unmoved)}")
++                else:
++                    print("\033[2KAll joints moved. Finish their sweeps, then press ENTER to save.")
+ 
+-            if enter_pressed():
+-                user_pressed_enter = True
++            user_pressed_enter = enter_pressed() and (not display_values or not unmoved)
+ 
+             if not user_pressed_enter:
+                 if display_values:
+                     # Move cursor up to overwrite the previous output
+-                    move_cursor_up(len(motor_names) + 3)
++                    move_cursor_up(len(motor_names) + 4)
+                 # Throttle reads even when the live table is disabled.
+                 time.sleep(0.02)
+ 
+diff --git a/tests/motors/test_feetech.py b/tests/motors/test_feetech.py
+index 9ba43d3..c42e055 100644
+--- a/tests/motors/test_feetech.py
++++ b/tests/motors/test_feetech.py
+@@ -344,6 +344,23 @@ def test_record_ranges_of_motion(dummy_motors):
+     assert maxes == {"dummy_1": 1337, "dummy_2": 3600, "dummy_3": 4002}
+ 
+ 
++def test_record_ranges_waits_for_unmoved_joints_after_early_enter(dummy_motors):
++    start = {"dummy_1": 2047, "dummy_2": 2047, "dummy_3": 2047}
++    first = {**start, "dummy_1": 1900}
++    finish = {"dummy_1": 2200, "dummy_2": 1800, "dummy_3": 2300}
++    bus = make_bus(dummy_motors)
++
++    with (
++        patch("lerobot.motors.motors_bus.enter_pressed", side_effect=[True, True]),
++        patch("lerobot.motors.motors_bus.time.sleep"),
++        patch.object(bus, "sync_read", side_effect=[start, first, finish]),
++    ):
++        mins, maxes = bus.record_ranges_of_motion()
++
++    assert mins == {"dummy_1": 1900, "dummy_2": 1800, "dummy_3": 2047}
++    assert maxes == {"dummy_1": 2200, "dummy_2": 2047, "dummy_3": 2300}
++
++
+ def test_scs_has_no_homing_offset():
+     """Calibration on the SCS is ranges only: the register does not exist, the bus neither
+     reads nor writes it, and refuses a half-turn homing before touching any register."""

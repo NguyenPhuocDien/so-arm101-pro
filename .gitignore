@@ -18,3 +18,7 @@ node_modules/
 
 # Bản sao lưu tay: dùng lịch sử git thay thế
 /_backup*/
+
+# Dữ liệu sinh ra khi chạy
+/data/*
+!/data/diagnostics/
