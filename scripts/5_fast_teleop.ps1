@@ -16,7 +16,7 @@ if ($Mode -eq "single") {
         throw "Vui long dien FOLLOWER_PORT va LEADER_PORT trong scripts\ports_config.ps1!"
     }
     $cliArgs = @(
-        "-m", "so101.tools.fast_teleop", "--mode", "single",
+        "-m", "so101_device.tools.fast_teleop", "--mode", "single",
         "--follower_port", $FOLLOWER_PORT,
         "--leader_port", $LEADER_PORT,
         "--follower_id", $FOLLOWER_ID,
@@ -26,7 +26,7 @@ if ($Mode -eq "single") {
     )
 } else {
     $cliArgs = @(
-        "-m", "so101.tools.fast_teleop", "--mode", $Mode,
+        "-m", "so101_device.tools.fast_teleop", "--mode", $Mode,
         "--follower_id", $BIMANUAL_FOLLOWER_ID,
         "--leader_id", $BIMANUAL_LEADER_ID,
         "--fps", $Fps, "--alpha", $Alpha,

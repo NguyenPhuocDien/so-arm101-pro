@@ -1,0 +1,12 @@
+[submodule "components/device"]
+	path = components/device
+	url = ../so101-device.git
+[submodule "components/games"]
+	path = components/games
+	url = ../so101-games.git
+[submodule "components/vla"]
+	path = components/vla
+	url = ../so101-vla.git
+[submodule "components/data"]
+	path = components/data
+	url = ../so101-data.git

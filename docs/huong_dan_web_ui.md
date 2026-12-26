@@ -49,6 +49,7 @@ Mỗi bước: chụp ảnh mô phỏng → bộ điều khiển trả một hà
 | Vùng làm việc | x 80..360, y −250..250, z 15..300 mm |
 | Số bước | Mặc định 30, chỉnh được 1 đến 60 |
 | Đạt | Đầu kẹp cách tâm khối ≤ 20 mm, đo trong simulator |
+| Cảnh | **Chạy lại cùng cảnh** giữ nguyên vị trí khối; **Cảnh khác** đổi vị trí theo số seed |
 
 Hành động sai định dạng, quá giới hạn hoặc ngoài tầm với bị từ chối và lượt chạy dừng với trạng thái **Lỗi**. Chưa có gắp thả.
 
@@ -66,27 +67,16 @@ Mỗi bước gửi ảnh mô phỏng, chỉ dẫn, vị trí đầu kẹp và c
 
 > Tới nay phần này mới được thử với API giả chạy trên máy, **chưa thử với model thật**. Chưa biết model thật làm tốt đến đâu.
 
+Muốn dùng máy suy luận riêng thay cho Claude: xem [components/vla/docs/policy.md](../components/vla/docs/policy.md).
+
 ## Cho người bảo trì
 
-Đường dẫn tính từ `src/so101/`.
-
-| File | Việc |
+| Muốn sửa | Mở |
 |---|---|
-| `web/server.py` | Đường dẫn (`PAGES`, `GAMES`, `MOVED`), `/api/vla/config`, `/api/vla/act` |
-| `web/vla_model.py` | Gọi Claude; không đụng COM |
-| `web/static/vla-core.js` | Giới hạn, kiểm tra hành động, Demo, vòng lặp |
-| `web/static/vla-sim.js` | Tay ảo, ảnh quan sát, vị trí khối |
-| `web/static/vla.js`, `web/pages/vla.html` | Giao diện `/vla` |
+| Trang chủ, thứ tự ghép khu vực | `src/so101_studio/` |
+| Trang thiết bị, `/api/*` điều khiển tay | `components/device/src/so101_device/web/` |
+| Trò chơi | `components/games/` |
+| Mô phỏng VLA, giới hạn hành động | `components/vla/`, bắt đầu từ `docs/env.md` |
+| Thanh điều hướng, lớp HTTP chung | Bản gốc ở `src/so101_studio/`, rồi chép sang các phần |
 
-Đổi giới hạn mỗi bước thì sửa cả `LIMITS` trong `vla-core.js` lẫn `SYSTEM_PROMPT` trong `vla_model.py`.
-
-Chạy test (cần Node.js, Microsoft Edge và `playwright-core`), từ thư mục gốc của repo:
-
-```powershell
-npm install --prefix $env:TEMP\pw playwright-core
-$env:PLAYWRIGHT_DIR = "$env:TEMP\pw"
-node tests/web/e2e.mjs          # cả 4 nhóm song song
-node tests/web/e2e.mjs vla      # một nhóm: device | games | vla | model
-```
-
-Máy không có GPU thì đặt thêm `$env:SOFTWARE_GL = "1"` (chậm hơn nhiều). Test dùng `tests/web/safe_server.py`: mock backend, cấu hình tạm, cổng COM bị chặn, nên không đụng tay thật.
+Sửa phần nào thì commit và đẩy ở repo của phần đó trước, sau đó cập nhật phiên bản ghim ở đây: xem [kien_truc.md](kien_truc.md).

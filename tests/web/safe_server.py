@@ -1,14 +1,17 @@
-"""Chạy Web UI thật (so101.web.server) để test: mock backend, config tạm, cổng COM giả.
+"""Chạy Web UI đầy đủ để test: backend mô phỏng, cấu hình tạm, cổng COM giả.
 
-    python tests/web/safe_server.py <cổng> <file ghi các lần mở COM>
+    python tests/web/safe_server.py <cổng> <file ghi các lần mở COM> [--stream]
 
 serial.Serial bị chặn nên không đụng được phần cứng; mỗi lần có code thử mở cổng thì ghi một dòng vào file.
 COM11 / COM13 được liệt kê giả, nên một lần dò tự động cũng lộ ra trong file đó.
+--stream: /COM<n> phát góc giả liên tục như khi tay thật đang được đọc.
 """
 
+import os
 import shutil
 import sys
 import tempfile
+import time
 import types
 from pathlib import Path
 
@@ -39,16 +42,28 @@ cv2 = types.ModuleType("cv2")
 cv2.VideoCapture = blocked
 sys.modules["cv2"] = cv2
 
-from so101.control import config  # noqa: E402
+home = Path(tempfile.mkdtemp(prefix="so101_test_"))
+shutil.copytree(Path(__file__).resolve().parents[2] / "config", home / "config")
+os.environ["SO101_HOME"] = str(home)
 
-temporary = Path(tempfile.mkdtemp(prefix="so101_test_")) / "arms.json"
-shutil.copyfile(config.CONFIG_PATH, temporary)
-config.CONFIG_PATH = temporary
+from so101_studio.__main__ import AREAS, device  # noqa: E402
+from so101_studio.webkit import make_server  # noqa: E402
 
-from so101.web import server  # noqa: E402
 
-assert server.STATE.backend == "mock"
-httpd = server.StudioServer(("127.0.0.1", port), server.Handler)
-httpd.daemon_threads = True
+def stream(h, url):
+    if not url.path.startswith("/COM"):
+        return False
+    h.start_stream()
+    while True:
+        h.wfile.write(b"data: 2048,2048,2048,2048,2048,2048\n\n")
+        h.wfile.flush()
+        time.sleep(0.02)
+
+
+areas = AREAS
+if "--stream" in sys.argv:
+    areas = (types.SimpleNamespace(NAME="stream", PAGE=None, get=stream, post=lambda h, url: False), *AREAS)
+assert device.STATE.backend == "mock"
+httpd = make_server(port, *areas)
 print("ready", flush=True)
 httpd.serve_forever()

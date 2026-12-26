@@ -1,0 +1,12 @@
+{
+  "name": "so-arm101-pro",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/6_launch_ui.ps1",
+    "test": "node tests/run.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

@@ -8,40 +8,46 @@ Thiết kế mặc định chuẩn theo bộ **Seeed Studio | Hugging Face — S
 
 ## Cấu trúc
 
-| Thư mục | Nội dung |
-|---|---|
-| `src/so101/` | Toàn bộ code Python và Web UI. Cách chia lớp: [docs/kien_truc.md](docs/kien_truc.md) |
-| `scripts/` | Lệnh PowerShell để chạy và cài đặt |
-| `config/` | `arms.json` (cổng COM, giới hạn khớp, hiệu chuẩn), `tasks.json` (việc thu dữ liệu) |
-| `data/` | Dữ liệu sinh ra khi chạy; chỉ `diagnostics/` nằm trong git |
-| `tests/` | `unit/`, `web/`, `collection/` |
-| `docs/` | Hướng dẫn, kiến trúc, thiết kế, nghiên cứu, [bàn giao](docs/ban_giao.md) |
-| `patches/`, `lerobot/`, `vendor/` | Mã bên thứ ba và bản vá, xem [docs/third_party.md](docs/third_party.md) |
+Repo này ghép các phần thành một sản phẩm. Mã của từng phần nằm ở repo riêng, được ghim đúng commit trong `components/`.
+
+| Thư mục | Repo | Nội dung |
+|---|---|---|
+| `components/device` | `so101-device` | Driver, teleop, dừng khẩn, trang `/device`, MCP tay |
+| `components/games` | `so101-games` | Câu cá, Sort Duo |
+| `components/vla` | `so101-vla` | Mô phỏng VLA |
+| `components/data` | `so101-data` | Trạm thu, build dataset, train ACT |
+| `src/so101_studio` | repo này | Trang chủ và phần ghép |
+| `config/`, `data/` | repo này | Cấu hình và dữ liệu của máy này |
+| `scripts/`, `*.bat` | repo này | Lệnh chạy và cài đặt |
+| `docs/` | repo này | [Kiến trúc và cách cập nhật](docs/kien_truc.md), [Web UI](docs/huong_dan_web_ui.md), [bàn giao](docs/ban_giao.md), nghiên cứu |
+
+> Lịch sử git của repo này vẫn chứa toàn bộ mã trước khi tách. Người chỉ làm một phần thì mời vào repo của phần đó, đừng mời vào đây.
 
 ## Cài đặt trên máy mới
 
-1. Tải và vá `lerobot/` theo [docs/third_party.md](docs/third_party.md).
-2. Web UI (lệnh này chưa được thử trên máy trắng):
-   ```powershell
-   uv venv .venv --python 3.12
-   uv pip install --python .venv\Scripts\python.exe -e ".\lerobot[feetech]" opencv-python -e ".[vla,mcp]"
-   ```
-3. Trạm thu dữ liệu và train: chạy `SETUP_THIET_BI.bat`.
+Cần Windows 11, git, [uv](https://docs.astral.sh/uv/) và quyền đọc cả năm repo.
+
+```powershell
+git clone --recurse-submodules https://github.com/NguyenPhuocDien/so-arm101-pro.git
+cd so-arm101-pro
+powershell -ExecutionPolicy Bypass -File scripts\setup_web_env.ps1   # Web UI, teleop, MCP
+.\SETUP_THIET_BI.bat                                                # trạm thu và train, cần tay và camera
+```
 
 ## Các thành phần
 
-- **Web UI (`src/so101/web`):**
+- **Web UI (`src/so101_studio`):**
   - Mở tại `http://127.0.0.1:8787/` bằng `.\scripts\6_launch_ui.ps1`. Trang gốc là menu chính với ba khu vực: **Điều khiển thiết bị** (`/device`), **Mô phỏng VLA** (`/vla`), **Trò chơi** (`/games`). Cách dùng: [docs/huong_dan_web_ui.md](docs/huong_dan_web_ui.md).
   - Trang `/device` hiển thị trực quan **Follower (12V · Torque ON)** bên trái và **Leader (5V · Torque OFF)** bên phải kèm hình cánh tay SVG xoay theo góc thật.
   - Có nút **Bật Teleop (Leader 5V → Follower 12V)** trực tiếp trên web, kiểm tra an toàn điện áp riêng cho từng vai trò (`12V ± 10%` cho Follower, `4.4–5.8V` cho Leader — cảnh báo ngay nếu cắm nhầm 12V vào Leader!), và nút đỏ **E-STOP (`Esc` / `Space`)**.
   - Hỗ trợ 3 backend độc lập: **`Mô phỏng`** / **`LeRobot`** / **`Serial trực tiếp` (`hardware/feetech.py`, không phụ thuộc LeRobot)**.
-- **Engine Teleop 100 Hz độ trễ thấp (`so101/tools/fast_teleop.py` + `scripts/5_fast_teleop.ps1`):**
+- **Engine Teleop 100 Hz độ trễ thấp (`so101_device.tools.fast_teleop` + `scripts/5_fast_teleop.ps1`):**
   - Bỏ `sync_read` thừa trong vòng lặp, có **Soft-start ramp tối thiểu `1.5s`** (tự kéo dài theo khoảng cách 2 tay), **giới hạn bước `2°/tick`** (`--max_step_deg`), **lọc mượt EMA (`--alpha 0.7`)**, **Windows high-res timer (`1ms`)**, và hiển thị thông số gọn `5 Hz`.
-- **MCP Server cho AI Agent (`python -m so101.mcp_servers.arm`):**
+- **MCP Server cho AI Agent (`python -m so101_device.mcp_arm`):**
   - Thêm `--mock` để thử không cần tay. Cấu hình cũ trỏ tới `mcp_server/so101_pro_mcp.py` vẫn chạy.
-- **Thu full 6 thông số STS3215 (`so101.tools.record_telemetry`):**
+- **Thu full 6 thông số STS3215 (`so101_device.tools.record_telemetry`):**
   - Xuất `.parquet` (`pos_deg`, `vel`, `load`, `current`, `voltage_v`, `temp_c`). `vel`, `load`, `current` là giá trị thanh ghi thô (`current`: 1 đơn vị = 6.5 mA).
-  - 1 cặp: `.\.venv\Scripts\python.exe -m so101.tools.record_telemetry --mode single --follower_port COM13`
+  - 1 cặp: `.\.venv\Scripts\python.exe -m so101_device.tools.record_telemetry --mode single --follower_port COM13`
 
 ---
 
@@ -53,7 +59,7 @@ Thiết kế mặc định chuẩn theo bộ **Seeed Studio | Hugging Face — S
 
 1. **Quét cổng USB-Serial** (tự ẩn 8 cổng Bluetooth ảo):
    ```powershell
-   .\.venv\Scripts\python.exe -m so101.tools.scan_ports
+   .\.venv\Scripts\python.exe -m so101_device.tools.scan_ports
    ```
    *(Hoặc bấm nút **"Quét cổng USB"** ngay trên Web UI `http://127.0.0.1:8787/device`.)*
 2. **Điền 2 cổng `COM`:**
@@ -74,16 +80,11 @@ Thiết kế mặc định chuẩn theo bộ **Seeed Studio | Hugging Face — S
 
 ## Chạy test
 
-Không test nào đụng tới tay thật: cổng COM bị chặn, tay và camera là giả.
+Không test nào đụng tới tay thật: cổng COM bị chặn, tay và camera là giả. Cần Node 22 và Edge.
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests/unit
-npm install --prefix $env:TEMP\pw playwright-core
-$env:PLAYWRIGHT_DIR = "$env:TEMP\pw"
-node tests/web/e2e.mjs        # server thật, backend mô phỏng
-node tests/web/ui.test.mjs    # từng màn hình với server giả
-.\.venv-ai\Scripts\python.exe tests/collection/test_sim_session.py $env:TEMP\col 8811
-.\.venv-ai\Scripts\python.exe tests/collection/test_build_dataset.py $env:TEMP\col
-.\.venv-ai\Scripts\python.exe tests/collection/test_fake_devices.py $env:TEMP\dev
-uvx --with playwright python tests/collection/test_collector_page.py $env:TEMP\page
+npm install
+npm test
 ```
+
+Lệnh này kiểm tra bản ghép. Mỗi phần có bộ test riêng, xem README trong `components/<phần>`.

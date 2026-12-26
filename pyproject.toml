@@ -4,24 +4,27 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "so101-studio"
-version = "0.1.0"
-description = "Điều khiển, mô phỏng, trò chơi và thu dữ liệu cho SO-ARM101 Pro"
+version = "1.0.0"
+description = "Bản tích hợp SO-ARM101 Pro: ghép thiết bị, mô phỏng VLA, trò chơi và trạm thu dữ liệu"
 readme = "README.md"
 requires-python = ">=3.12"
-# lerobot cài riêng từ thư mục lerobot/ (có bản vá), xem docs/third_party.md
-dependencies = ["pyserial"]
+# LeRobot cài riêng từ thư mục lerobot/ (có bản vá), xem docs/third_party.md
+dependencies = ["so101-device[camera,mcp]", "so101-games", "so101-vla[claude]", "so101-data[mcp]"]
 
-[project.optional-dependencies]
-vla = ["anthropic>=1"]
-mcp = ["mcp>=2"]
+# Phiên bản từng phần do submodule trong components/ ghim, không lấy từ PyPI
+[tool.uv.sources]
+so101-device = { path = "components/device", editable = true }
+so101-games = { path = "components/games", editable = true }
+so101-vla = { path = "components/vla", editable = true }
+so101-data = { path = "components/data", editable = true }
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-so101 = ["web/pages/*", "web/static/**/*", "collection/*.html"]
+so101_studio = ["*.html", "static/*"]
 
 [tool.ruff]
 line-length = 140
 src = ["src"]
-extend-exclude = ["lerobot", "vendor", "docs"]
+extend-exclude = ["lerobot", "vendor", "docs", "components"]

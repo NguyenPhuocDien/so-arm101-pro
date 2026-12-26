@@ -1,7 +1,7 @@
 // Test đầu-cuối Web UI trên trình duyệt thật (Edge) với server thật, mock backend, COM bị chặn.
 //   npm install --prefix <thư mục> playwright-core
-//   PLAYWRIGHT_DIR=<thư mục> node tests/web/e2e.mjs            chạy cả 4 nhóm song song
-//   PLAYWRIGHT_DIR=<thư mục> node tests/web/e2e.mjs games      chỉ một nhóm: device | games | vla | model
+//   PLAYWRIGHT_DIR=<thư mục> node tests/web/e2e.mjs            chạy cả 5 nhóm song song
+//   PLAYWRIGHT_DIR=<thư mục> node tests/web/e2e.mjs games      chỉ một nhóm: device | games | vla | model | streams
 // Mặc định vẽ bằng GPU; đặt SOFTWARE_GL=1 nếu máy không có GPU (chậm hơn nhiều).
 // Đặt SHOTS=<thư mục> để lưu ảnh màn hình.
 import { createRequire } from "node:module";
@@ -15,7 +15,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".
 const require = createRequire(path.join(path.resolve(process.env.PLAYWRIGHT_DIR ?? ROOT), "x.js"));
 const { chromium } = require("playwright-core");
 const PYTHON = path.join(ROOT, ".venv", "Scripts", "python.exe");
-const GROUPS = ["device", "games", "vla", "model"];
+const GROUPS = ["device", "games", "vla", "model", "streams"];
 const only = process.argv[2];
 if (!only) { // mỗi nhóm có server, trình duyệt và file ghi riêng
   const codes = await Promise.all(GROUPS.map(g => new Promise(done =>
@@ -33,8 +33,8 @@ function start(script, args, env = {}) {
   procs.push(proc);
   return proc;
 }
-start("fake_claude.py", [String(FAKE), modelLog]);
-const server = start("safe_server.py", [String(PORT), serialLog], {
+start("../../components/vla/tests/fake_claude.py", [String(FAKE), modelLog]);
+const server = start("safe_server.py", [String(PORT), serialLog, ...(only === "streams" ? ["--stream"] : [])], {
   ANTHROPIC_API_KEY: "test-key-not-real", ANTHROPIC_BASE_URL: `http://127.0.0.1:${FAKE}`, ANTHROPIC_AUTH_TOKEN: "", SO101_VLA_MODEL: "",
 });
 await new Promise((ok, no) => { server.stdout.once("data", ok); server.once("exit", c => no(new Error("server thoát " + c))); });
@@ -217,7 +217,7 @@ await test("danh sách game đủ 2 game như trước", async () => {
 
 // Giả lập người từng chọn tay thật: cổng đã lưu không được tự mở lại
 await context.addInitScript(() => {
-  if (sessionStorage.seeded) return;
+  if (location.protocol === "about:" || sessionStorage.seeded) return;
   sessionStorage.seeded = 1;
   localStorage.setItem("so101fish.port.0", '"COM11"');
   localStorage.setItem("port0", "COM11");
@@ -350,7 +350,7 @@ await test("vượt giới hạn số bước", async () => {
 await test("kiểm tra hành động ở phía thực thi", async () => {
   await vlaReady();
   const rejected = await page.evaluate(async () => {
-    const { validateAction } = await import("/static/vla-core.js");
+    const { validateAction } = await import("/vla/static/env.js");
     const bad = [null, "move", [], {}, { type: "set_servo" }, { type: "move_tcp", dx_mm: 1, dy_mm: 1 },
       { type: "move_tcp", dx_mm: "5", dy_mm: 0, dz_mm: 0 }, { type: "move_tcp", dx_mm: NaN, dy_mm: 0, dz_mm: 0 },
       { type: "move_tcp", dx_mm: 31, dy_mm: 0, dz_mm: 0 }, { type: "move_tcp", dx_mm: 0, dy_mm: 0, dz_mm: 0, joint: 1 },
@@ -419,6 +419,31 @@ await test("đổi backend thiết bị sang tay thật không chuyển lệnh V
   ok((await vlaStatus()) === "success", await vlaStatus());
   ok(!posts().length && serialAttempts().length === before, posts().join());
   await page.evaluate(() => fetch("/api/backend", { method: "POST", body: '{"backend":"mock"}' }));
+});
+
+group = "streams";
+await test("dừng khẩn không phải xếp hàng sau luồng góc của hai game", async () => {
+  for (const url of ["/games/fishing/", "/games/sort-duo/"]) { // hai tab game cùng đọc hai tay
+    const tab = await context.newPage();
+    await tab.goto(BASE + url);
+    await tab.waitForFunction(() => !document.querySelector("#start")?.disabled, null, { timeout: 60000 });
+    await tab.click("#connectReal");
+    ok(await until(async () => /COM1[13]/.test(await tab.textContent("#inputMode"))), url + " chưa đọc tay");
+  }
+  await sleep(1500);
+  const times = [];
+  for (const url of ["/", "/device", "/vla"]) {
+    await page.bringToFront();
+    await go(url);
+    if (url === "/device") await page.waitForSelector("[data-jcard]", { state: "attached" });
+    const sent = page.waitForResponse(r => r.url().endsWith("/api/estop"), { timeout: 5000 });
+    const started = Date.now();
+    if (url === "/vla") await page.click("#realEstop"); else await page.keyboard.press("Escape");
+    ok((await sent).ok(), url + ": dừng khẩn lỗi");
+    times.push(Date.now() - started);
+  }
+  console.log("      thời gian trả lời dừng khẩn (ms):", times.join(", "));
+  ok(times.every(t => t < 1000), "dừng khẩn chậm: " + times.join());
 });
 
 group = "all";
