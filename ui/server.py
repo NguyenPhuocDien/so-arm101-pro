@@ -211,6 +211,7 @@ class ControllerState:
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self._motion_gate = threading.Lock()
+        self._teleop_off_count = 0  # +1 mỗi lần có yêu cầu tắt Teleop: lệnh bật được yêu cầu trước đó phải bỏ
         self._stop_epoch = 0  # +1 at every E-STOP; a motion requested under an older epoch must not run
         self._estop_pending = False  # Status reads step aside while E-STOP waits for the serial line
         self._estop_waiting = False  # E-STOP waits for self.lock: scans and connects must give it back at once
@@ -1054,8 +1055,12 @@ class ControllerState:
         expected_backend: str | None = None,
         sync_mode: str | None = None,
         epoch: int | None = None,
+        off_count: int | None = None,
     ) -> dict[str, Any]:
         epoch = self._stop_epoch if epoch is None else epoch
+        if not enabled:
+            self._teleop_off_count += 1  # Trước khi chờ khóa, để lệnh bật đang xếp hàng cũng bị bỏ
+        off_count = self._teleop_off_count if off_count is None else off_count
         with self.lock:
             status = self.get_status if expected_backend is None else self.teleop_status
             if expected_backend is not None and self.backend != expected_backend:
@@ -1064,6 +1069,8 @@ class ControllerState:
                 self.stop_teleop("nguoi dung tat")
                 return status()
             self._check_epoch(epoch)
+            if off_count != self._teleop_off_count:
+                raise MotionCancelled("Không bật Teleop vì vừa có yêu cầu tắt.")
             if self.backend == "observe":
                 raise RuntimeError("Theo dõi tay thật không bật Teleop.")
             if expected_backend == "lerobot" and self._estop_latched:
@@ -1642,6 +1649,7 @@ class ControllerState:
         if sync_mode not in ("auto_1to1", "clutch"):
             sync_mode = "auto_1to1"
         epoch = self._stop_epoch
+        off_count = self._teleop_off_count
         with self.lock:
             self._check_epoch(epoch)
             self.stop_teleop("bắt đầu Auto-Reset & Đồng bộ 1 chạm")
@@ -1652,7 +1660,7 @@ class ControllerState:
             if self.backend == "mock":
                 self.mock_pos["follower"] = dict(CANONICAL_ORIGIN_DEG)
                 self.mock_pos["leader"] = dict(CANONICAL_ORIGIN_DEG)
-                if enable_teleop:
+                if enable_teleop and off_count == self._teleop_off_count:
                     self.teleop_active = True
                 self.log("[Mô phỏng] Đã Reset Gốc & bật Đồng bộ 1 chạm.")
                 return self.get_status()
@@ -1711,7 +1719,7 @@ class ControllerState:
 
                 worker = threading.Thread(
                     target=self._one_click_worker,
-                    args=(fb, fp, origin_deg, f_inv, sync_mode, enable_teleop and lb is not None, epoch),
+                    args=(fb, fp, origin_deg, f_inv, sync_mode, enable_teleop and lb is not None, epoch, off_count),
                     daemon=True,
                 )
                 self._check_epoch(epoch)
@@ -1731,6 +1739,7 @@ class ControllerState:
         sync_mode: str,
         start_teleop_after: bool,
         epoch: int,
+        off_count: int,
     ) -> None:
         worker = threading.current_thread()
         raw_bus, fb = fb, self._motion_bus(fb, epoch, worker)
@@ -1773,9 +1782,11 @@ class ControllerState:
                     return
                 # Clear _setup_thread right before engaging Teleop so set_teleop sees reset is complete!
                 self._setup_thread = None
-                if start_teleop_after and self.connected.get("leader"):
+                if start_teleop_after and off_count != self._teleop_off_count:
+                    self.log("Đã về Vị trí Gốc và giữ cứng. Không bật Teleop vì vừa có yêu cầu tắt.", "warn")
+                elif start_teleop_after and self.connected.get("leader"):
                     set_prog("Pha 4/4: Đang khóa đồng bộ mượt với tay Leader 5V…")
-                    self.set_teleop(True, sync_mode=sync_mode, epoch=epoch)
+                    self.set_teleop(True, sync_mode=sync_mode, epoch=epoch, off_count=off_count)
                     self.log(
                         f"⚡ Auto-Reset & Ronin Auto-Tune hoàn tất ({res['duration_s']}s) — Đã đồng bộ sẵn sàng điều khiển!"
                     )

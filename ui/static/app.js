@@ -921,7 +921,8 @@ function renderCalibWizard() {
   }).join(""));
 }
 
-const pushedSp041 = new Map(); // Cổng -> hồ sơ Studio đã ghi, để không đè lên mốc vừa Sync trong game
+// Cổng -> hồ sơ Studio đã ghi lần cuối. Lưu lại qua các lần mở trang để không đè lên mốc vừa Sync trong game
+const pushedSp041 = new Map(Object.entries(store.get("pushedSp041", {})));
 function pushSp041ToSortDuoStorage(status) {
   if (!status?.sp041_state) return;
   ["leader", "follower"].forEach(role => {
@@ -929,17 +930,22 @@ function pushSp041ToSortDuoStorage(status) {
     const port = prof?.port || status.active_ports?.[role] || status.observed_ports?.[role];
     if (prof && port && Array.isArray(prof.zero) && Array.isArray(prof.sign) && Array.isArray(prof.reference)) {
       const payload = JSON.stringify({ zero: prof.zero, reference: prof.reference, sign: prof.sign });
-      const unchanged = pushedSp041.get(port) === payload;
-      pushedSp041.set(port, payload);
+      const last = pushedSp041.get(port);
+      const studioChanged = last !== undefined && last !== payload;
+      if (last !== payload) {
+        pushedSp041.set(port, payload);
+        store.set("pushedSp041", Object.fromEntries(pushedSp041));
+      }
       try {
         [`six:0:${port}`, `six:1:${port}`].forEach(k => {
-          if (!unchanged || localStorage.getItem(k) === null) localStorage.setItem(k, payload);
+          if (studioChanged || localStorage.getItem(k) === null) localStorage.setItem(k, payload);
         });
       } catch {}
     }
   });
 }
 
+let teleopAsked = false; // Trang này đã yêu cầu bật Teleop
 let lastImportedSortDuoSig = "";
 async function importSortDuoProfilesToStudio() {
   const byPort = new Map();
@@ -1319,6 +1325,7 @@ document.addEventListener("click", e => {
         await api("/api/backend", { backend: "feetech_raw" });
         assertNotStopped(seq);
       }
+      teleopAsked = true;
       render(await api("/api/one_click_ready", {
         leader_port: chosenLeader,
         sync_mode: syncMode,
@@ -1342,7 +1349,8 @@ document.addEventListener("click", e => {
     });
     case "toggleTeleop": return run(async () => {
       const syncMode = $("#syncModeSelect")?.value || "auto_1to1";
-      render(await api("/api/teleop", { enabled: !S.teleop_active, sync_mode: syncMode }));
+      teleopAsked = !S.teleop_active;
+      render(await api("/api/teleop", { enabled: teleopAsked, sync_mode: syncMode }));
     });
     case "toggleSetup": {
       setDrawer($("#setupDrawer").hidden);
@@ -1424,8 +1432,10 @@ document.addEventListener("click", e => {
       return;
     }
     case "importSortDuoSync": return run(async () => {
-      await importSortDuoProfilesToStudio();
+      const imported = await importSortDuoProfilesToStudio();
       await refresh();
+      b.textContent = imported ? `Đã nhập ${imported} mốc` : "Không có mốc mới";
+      setTimeout(() => { b.textContent = "Nhập mốc Sync đã lấy trong game Sort Duo"; }, 3000);
     });
     case "ikPreset": return run(async () => {
       const res = await api("/api/ik_move", {
@@ -1577,8 +1587,9 @@ $("#calibRole").addEventListener("change", syncCalibPortOptions);
 
 /* ---------------- Rời trang thiết bị ---------------- */
 // Màn hình này bật Teleop thì cũng tắt khi rời đi, để tay không chạy tiếp ở nơi không còn nút dừng
+// (kể cả khi lệnh bật còn đang chờ, hoặc Reset Gốc & Đồng Bộ còn đang chạy và sắp bật Teleop)
 window.addEventListener("pagehide", () => {
-  if (S?.teleop_active) navigator.sendBeacon("/api/teleop", JSON.stringify({ enabled: false }));
+  if (teleopAsked || S?.teleop_active || S?.one_click_progress) navigator.sendBeacon("/api/teleop", JSON.stringify({ enabled: false }));
 });
 window.addEventListener("beforeunload", e => {
   if (S?.setup_pose_active || S?.boundary_progress || S?.one_click_progress || S?.calib_active) e.preventDefault();

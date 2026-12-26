@@ -1,15 +1,15 @@
-// Giao diện Mô phỏng VLA. Chỉ gọi /api/vla/*, không gọi API điều khiển tay.
+// Giao diện Mô phỏng VLA. Chỉ gọi /api/vla/*. Ngoại lệ duy nhất: nút "Dừng khẩn tay thật" gọi /api/estop.
 import { createRunner, demoPolicy, remotePolicy, DEMO_PROMPTS } from "./vla-core.js";
 import { createVlaSim } from "./vla-sim.js";
 
 const $ = s => document.querySelector(s);
 const STATUS = { idle: "Sẵn sàng", running: "Đang chạy", success: "Hoàn thành", stopped: "Đã dừng", error: "Lỗi", unverified: "Model báo xong" };
-let modelInfo = { available: false, model: "", reason: "Chưa hỏi được server." };
+let modelInfo = { available: false, model: "", reason: "đang kiểm tra…" };
 let runner = null;
 
 function note() {
   $("#modeNote").textContent = $("#policy").value === "demo"
-    ? `DEMO — không phải model AI. Bộ điều khiển xác định lấy tọa độ khối từ simulator, không đọc ảnh. Chỉ hiểu: đưa đầu kẹp đến khối đỏ / khối xanh.${modelInfo.available ? "" : ` Model thật chưa dùng được: ${modelInfo.reason}`}`
+    ? `DEMO — không phải model AI. Bộ điều khiển chạy theo luật có sẵn, lấy tọa độ khối từ simulator, không đọc ảnh. Chỉ hiểu: đưa đầu kẹp đến khối đỏ / khối xanh.${modelInfo.available ? "" : ` Model thật chưa dùng được: ${modelInfo.reason}`}`
     : `Model ${modelInfo.model}: mỗi bước gửi ảnh mô phỏng và chỉ dẫn tới Anthropic (có tính phí theo tài khoản của bạn).`;
 }
 
@@ -45,7 +45,23 @@ fetch("/api/vla/config").then(r => r.json()).then(info => {
   option.disabled = !info.available;
   option.textContent = info.available ? `Model Claude (${info.model})` : "Model Claude (chưa cấu hình)";
   note();
-}).catch(() => {});
+}).catch(() => {
+  modelInfo.reason = "không hỏi được server.";
+  note();
+});
+
+// Tay thật có thể còn đang giữ lực từ trang thiết bị. Esc ở đây chỉ dừng mô phỏng nên cần một nút riêng.
+$("#realEstop").addEventListener("click", async () => {
+  const button = $("#realEstop");
+  button.textContent = "Đang gửi…";
+  try {
+    const reply = await fetch("/api/estop", { method: "POST", body: "{}" });
+    if (!reply.ok) throw new Error(String(reply.status));
+    button.textContent = "Đã gửi dừng khẩn tay thật";
+  } catch {
+    button.textContent = "THẤT BẠI — ngắt nguồn 12V ngay!";
+  }
+});
 
 try {
   const sim = await createVlaSim($("#scene"));

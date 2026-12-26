@@ -469,14 +469,28 @@ function connectPort(p, portName) {
   renderDeck();
 }
 
+let connectNote = "";
 function updateMode() {
-  const real = players.filter(p => p.port).map(p => p.port);
-  $("#inputMode").textContent = real.length ? `Chế độ: Tay thật (${real.join(", ")})` : "Chế độ: Bàn phím";
-  $("#connectReal").hidden = real.length > 0;
+  const real = players.some(p => p.port);
+  const text = real
+    ? "Chế độ: " + players.map(p => `${p.short}: ${p.port ? `tay thật ${p.port}${p.ch.live ? "" : " (chờ tín hiệu)"}` : "bàn phím"}`).join(" · ")
+    : `Chế độ: Bàn phím${connectNote}`;
+  if ($("#inputMode").textContent !== text) $("#inputMode").textContent = text;
+  $("#connectReal").hidden = real;
 }
 $("#connectReal").textContent = "Kết nối tay thật";
 $("#connectReal").hidden = false;
-$("#connectReal").addEventListener("click", () => { $("#connectReal").blur(); discoverPorts(); });
+$("#connectReal").addEventListener("click", async () => {
+  const button = $("#connectReal");
+  button.blur();
+  button.disabled = true;
+  connectNote = " · đang tìm tay thật…";
+  updateMode();
+  await discoverPorts();
+  connectNote = " · không thấy tay Leader, hãy chọn cổng COM bên dưới";
+  button.disabled = false;
+  updateMode();
+});
 
 async function discoverPorts() {
   try {
@@ -697,7 +711,7 @@ window.addEventListener("pointerdown", () => { viaTab = false; }, true);
 
 window.addEventListener("keydown", e => {
   if (e.key === "Tab") viaTab = true;
-  if (viaTab && document.activeElement?.matches("button, select")) return;
+  if (viaTab && document.activeElement?.matches("a, button, select")) return;
   if (e.code === "Space" && document.activeElement?.tagName !== "SELECT") {
     if (gameState !== "play") {
       e.preventDefault();
@@ -1702,6 +1716,7 @@ function updateLiveMetersOnly() {
     if (badge.className !== cls) badge.className = cls;
     if (badge.textContent !== txt) badge.textContent = txt;
   });
+  updateMode();
 }
 
 /* ---------------- UI Event Wiring ---------------- */

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -75,9 +76,7 @@ def _has_credentials() -> bool:
 def config() -> dict[str, Any]:
     """Cho giao diện biết có chọn được model thật hay không. Không gọi ra mạng."""
     reason = ""
-    try:
-        import anthropic  # noqa: F401
-    except ImportError:
+    if importlib.util.find_spec("anthropic") is None:  # Chưa import ở đây: lần import đầu mất vài giây
         reason = "Chưa cài SDK: uv pip install --python .venv\\Scripts\\python.exe anthropic"
     if not reason and not _has_credentials():
         reason = "Chưa có thông tin đăng nhập (ant auth login hoặc ANTHROPIC_API_KEY), rồi khởi động lại Web UI."

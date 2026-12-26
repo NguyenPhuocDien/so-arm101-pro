@@ -62,7 +62,7 @@ window.addEventListener('pointerdown',()=>{viaTab=false},true)
 window.onkeydown=e=>{
  if(e.key==='Tab')viaTab=true
  if(dialog.open||e.altKey||e.ctrlKey)return
- if(viaTab&&document.activeElement?.matches('button'))return
+ if(viaTab&&document.activeElement?.matches('a,button'))return
  if(e.code==='Space'&&state!=='play'){e.preventDefault();if(!e.repeat)begin();return}
  if(!players.some(p=>p.keys.includes(e.code))&&!['KeyQ','KeyE','Comma','Period'].includes(e.code))return
  e.preventDefault()
@@ -196,13 +196,15 @@ function listen(p){
 }
 const offered=p=>p.saved&&!p.port&&!players.some(o=>o.port===p.saved)
 function updateMode(){
- const real=players.filter(p=>p.port).map(p=>p.port)
- $('#inputMode').textContent=real.length?'Chế độ: Tay thật ('+real.join(', ')+')':'Chế độ: Bàn phím'
+ const real=players.some(p=>p.port)
+ const text=real?'Chế độ: '+players.map(p=>(p.i?'Cam: ':'Xanh: ')+(p.port?'tay thật '+p.port+(performance.now()-p.last<550?'':' (chờ tín hiệu)'):'bàn phím')).join(' · '):'Chế độ: Bàn phím'
+ if($('#inputMode').textContent!==text)$('#inputMode').textContent=text
  const waiting=players.filter(offered).map(p=>p.saved)
- $('#connectReal').hidden=!waiting.length
- $('#connectReal').textContent='Kết nối tay thật đã lưu ('+waiting.join(', ')+')'
+ $('#connectReal').hidden=real&&!waiting.length
+ $('#connectReal').textContent=waiting.length?'Kết nối tay thật đã lưu ('+waiting.join(', ')+')':'Kết nối tay thật'
 }
 $('#connectReal').onclick=()=>{
+ if(!players.some(offered)){$('#settings').click();return} // chưa lưu cổng nào: mở bảng chọn COM
  for(const p of players)if(offered(p)){p.select.add(new Option(p.saved,p.saved));p.select.value=p.saved;connect(p,p.saved)}
  $('#connectReal').blur()
 }
@@ -274,5 +276,5 @@ dialog.onclose=()=>{previous=performance.now();$('#settings').blur()}
 $('#close').onclick=()=>dialog.close()
 $('#scan').onclick=scan
 document.onvisibilitychange=()=>{previous=performance.now();streams()}
-setInterval(()=>players.forEach(status),200)
+setInterval(()=>{players.forEach(status);updateMode()},200)
 requestAnimationFrame(loop)
