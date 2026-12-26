@@ -19,7 +19,10 @@ function arm3dRotate(frame, axis, degrees) {
 }
 
 function arm3dChain(position, offset) {
-  const [pan, shoulder, elbow, wrist, roll, grip] = position;
+  const [, shoulder, elbow, wrist, , grip] = position;
+  // Theo URDF: pan dương quay sang phải, roll dương quay ngược quanh hướng kẹp
+  const pan = -position[0];
+  const roll = -position[4];
   const base = [offset, 0.16, 0];
   const yaw = arm3dRotate(arm3dAxes, 1, pan);
   const shoulderPivot = arm3dAdd(base, [0, 0.33, 0]);
@@ -223,7 +226,7 @@ function createArm3dView(canvas, controls, joints) {
       if (!model) return;
       const chain = labels.at(-1).chain;
       const pedestal = arm3dAdd(basePoint, [0, 0.22, 0]);
-      box(pedestal, arm3dRotate(arm3dAxes, 1, model[0]), [0.34, 0.32, 0.34], color.motor);
+      box(pedestal, arm3dRotate(arm3dAxes, 1, -model[0]), [0.34, 0.32, 0.34], color.motor);
       chain.links.forEach(link => {
         const center = arm3dAdd(link.point, arm3dScale(link.frame[0], link.length / 2));
         box(center, link.frame, [link.length, link.width, link.width], color.link);
