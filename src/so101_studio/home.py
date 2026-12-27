@@ -1,4 +1,4 @@
-"""Trang chủ: menu ba khu vực."""
+"""Trang chủ: menu bốn khu vực."""
 
 from __future__ import annotations
 

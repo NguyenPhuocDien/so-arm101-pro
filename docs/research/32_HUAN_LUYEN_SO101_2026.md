@@ -6,7 +6,7 @@ Dành cho người thu dữ liệu và người train trong nhóm. Cập nhật 
 
 1. **Bắt đầu bằng ACT, một việc gắp thả đơn giản, 100 lượt đạt.** Trong phép đo lớn nhất trên SO-101, ACT đạt 18/40 với 50 lượt và 37/40 với 100 lượt [1].
 2. **Bấm thu rồi cho tay chạy ngay.** Đoạn đứng yên ở đầu lượt có thể làm mô hình không chịu khởi động.
-3. **Train ACT trên máy thuê nếu cần kết quả trong ngày.** Laptop RTX 3060 6 GB train được nhưng mất khoảng 19–33 giờ cho 100.000 bước. A10G mất 4,6 giờ [1].
+3. **Train ACT trên máy thuê nếu cần kết quả trong ngày.** Laptop RTX 3060 6 GB train được nhưng mất khoảng 14–33 giờ cho 100.000 bước. A10G mất 4,6 giờ [1].
 4. **Chọn mô hình bằng số lần làm được trên tay thật**, ít nhất 20 lần mỗi mô hình. Loss không cho biết mô hình nào gắp tốt hơn.
 5. **Chỉ chuyển sang pi0.5 khi ACT không đủ**: ít dữ liệu, hoặc việc cần hiểu câu lệnh. Mô hình này cần GPU thuê.
 
@@ -50,6 +50,9 @@ Trạm thu đã tự chặn hoặc đánh dấu các lượt lỡ nhịp, quá n
 | 8 | 4,1 GB | 0,67–1,2 s | 19–33 giờ |
 
 - GPU nóng 84–86 °C và tự giảm xung trong lúc đo, nên thời gian dao động nhiều. Train thật còn phải đọc video, nên có thể lâu hơn.
+- Đo lại ngày 27/12/2026 bằng đúng đường train của trạm, trên dữ liệu thu mô phỏng: batch 8 mất trung bình 0,50 s mỗi bước trong 500 bước, tức khoảng 14 giờ cho 100.000 bước nếu giữ được tốc độ. GPU lên 86–87 °C và tự giảm xung; một lần chạy khác chậm tới 0,8–1,0 s. Vì vậy khoảng 14–33 giờ là hợp lý hơn một con số.
+- Mỗi checkpoint nặng khoảng 620 MB, 10 checkpoint mặc định cần khoảng 6,2 GB.
+- LeRobot giữ lại 10% lượt **cuối** để đo loss. Thu dồn từng vị trí thì phần giữ lại chỉ có vị trí cuối, nên hãy thu theo vị trí trạm gợi ý.
 - Windows và các chương trình khác đã chiếm khoảng 1,6 GB. Batch 8 gần đầy 6 GB, vì vậy đóng trình duyệt và game trước khi train.
 - Batch 4 với cùng số bước chỉ xem một nửa lượng dữ liệu. Chưa có phép đo nào cho thấy kết quả sẽ ngang batch 8.
 - Đã thử mixed precision ở batch 8: `fp16` nhanh hơn chưa tới 5%, `bf16` chậm gần gấp đôi. Giữ mặc định.

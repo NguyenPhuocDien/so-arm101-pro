@@ -74,11 +74,11 @@ const shot = name => process.env.SHOTS && page.screenshot({ path: path.join(proc
 const status = () => page.evaluate(() => fetch("/api/status").then(r => r.json()));
 const posts = () => requests.filter(r => r.startsWith("POST "));
 
-await test("trang chủ: 3 khu vực, không gọi API, không mở COM", async () => {
+await test("trang chủ: 4 khu vực, không gọi API, không mở COM", async () => {
   requests.length = 0;
   await go("/");
   const links = await page.$$eval(".card", a => a.map(x => x.getAttribute("href")));
-  ok(links.join() === "/device,/vla,/games", links.join());
+  ok(links.join() === "/device,/data,/vla,/games", links.join());
   await sleep(500);
   ok(!requests.some(r => /\/api\/|\/COM/.test(r)), requests.join(" | "));
   await shot("home");
@@ -92,7 +92,7 @@ await test("trang chủ: 3 khu vực, không gọi API, không mở COM", async 
 });
 
 await test("mở trực tiếp và tải lại từng đường dẫn", async () => {
-  const marks = { "/": ".cards", "/device": "#jointRack", "/vla": "#scene", "/games": "#gameList", "/games/fishing/": "#seaCanvas", "/games/sort-duo/": "#world", ...Object.fromEntries(GAMES.slice(2).map(url => [url, "#world"])) };
+  const marks = { "/": ".cards", "/device": "#jointRack", "/data": "#scene", "/vla": "#scene", "/games": "#gameList", "/games/fishing/": "#seaCanvas", "/games/sort-duo/": "#world", ...Object.fromEntries(GAMES.slice(2).map(url => [url, "#world"])) };
   for (const [url, selector] of Object.entries(marks)) {
     await go(url);
     await page.waitForSelector(selector, { state: "attached" });
@@ -182,7 +182,7 @@ await test("rời trang thiết bị thì teleop của trang đó tắt", async 
   ok(await until(async () => !(await status()).teleop_active), "teleop vẫn chạy");
 });
 
-await test("dừng khẩn tay thật có ở menu, danh sách game và trang VLA", async () => {
+await test("dừng khẩn tay thật có ở menu, danh sách game, trang dữ liệu và trang VLA", async () => {
   const estops = () => posts().filter(r => r.includes("/api/estop")).length;
   for (const url of ["/", "/games"]) {
     await go(url);
@@ -190,6 +190,11 @@ await test("dừng khẩn tay thật có ở menu, danh sách game và trang VLA
     await page.keyboard.press("Escape");
     ok(await until(async () => estops() === 1), url + ": Esc không gửi dừng khẩn");
   }
+  await go("/data");
+  await page.waitForFunction(() => document.querySelector("#message").textContent.startsWith("Máy này chưa có")); // máy test không có data
+  requests.length = 0;
+  await page.keyboard.press("Escape");
+  ok(await until(async () => estops() === 1), "/data: Esc không gửi dừng khẩn");
   await go("/vla");
   requests.length = 0;
   await page.keyboard.press("Escape");

@@ -19,6 +19,7 @@ WEB = {
     "device": PARTS / "device/src/so101_device/web",
     "games": PARTS / "games/src/so101_games",
     "vla": PARTS / "vla/src/so101_vla",
+    "data": PARTS / "data/src/so101_data/web",
 }
 
 
@@ -44,8 +45,8 @@ class Boundaries(unittest.TestCase):
                     names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""] if isinstance(node, ast.ImportFrom) else []
                     self.assertFalse({n.split(".")[0] for n in names} & others, f"{file} import {names}")
 
-    def test_vla_and_games_never_load_serial(self):
-        code = "import sys, so101_vla.area, so101_vla.claude, so101_vla.remote, so101_games.area; print('serial' in sys.modules)"
+    def test_vla_games_and_data_never_load_serial(self):
+        code = "import sys, so101_vla.area, so101_vla.claude, so101_vla.remote, so101_games.area, so101_data.web.area; print('serial' in sys.modules)"
         self.assertEqual(subprocess.check_output([sys.executable, "-c", code], text=True).strip(), "False")
 
 
@@ -57,8 +58,8 @@ class Site(unittest.TestCase):
         self.addCleanup(server.shutdown)
         base = f"http://127.0.0.1:{server.server_port}"
         with urllib.request.urlopen(base + "/api/areas") as reply:
-            self.assertEqual(json.load(reply)["areas"], ["home", "games", "vla", "device"])
-        for path in ("/", "/device", "/vla", "/games", "/games/fishing/", "/games/sort-duo/", "/games/peg/", "/games/hockey/", "/games/kit/app.mjs", "/fishing", "/sort-duo", "/index.html", "/studio/static/nav.css"):
+            self.assertEqual(json.load(reply)["areas"], ["home", "games", "vla", "data", "device"])
+        for path in ("/", "/device", "/data", "/vla", "/games", "/games/fishing/", "/games/sort-duo/", "/games/peg/", "/games/hockey/", "/games/kit/app.mjs", "/fishing", "/sort-duo", "/index.html", "/studio/static/nav.css"):
             with urllib.request.urlopen(base + path) as reply:
                 self.assertEqual(reply.status, 200, path)
 

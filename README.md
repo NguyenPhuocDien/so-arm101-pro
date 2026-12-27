@@ -37,7 +37,7 @@ powershell -ExecutionPolicy Bypass -File scripts\setup_web_env.ps1   # Web UI, t
 ## Các thành phần
 
 - **Web UI (`src/so101_studio`):**
-  - Mở tại `http://127.0.0.1:8787/` bằng `.\scripts\6_launch_ui.ps1`. Trang gốc là menu chính với ba khu vực: **Điều khiển thiết bị** (`/device`), **Mô phỏng VLA** (`/vla`), **Trò chơi** (`/games`). Cách dùng: [docs/huong_dan_web_ui.md](docs/huong_dan_web_ui.md).
+  - Mở tại `http://127.0.0.1:8787/` bằng `.\scripts\6_launch_ui.ps1`. Trang gốc là menu chính với bốn khu vực: **Điều khiển thiết bị** (`/device`), **Xem lại dữ liệu** (`/data`), **Mô phỏng VLA** (`/vla`), **Trò chơi** (`/games`). Cách dùng: [docs/huong_dan_web_ui.md](docs/huong_dan_web_ui.md).
   - Trang `/device` hiển thị trực quan **Follower (12V · Torque ON)** bên trái và **Leader (5V · Torque OFF)** bên phải kèm hình cánh tay SVG xoay theo góc thật.
   - Có nút **Bật Teleop (Leader 5V → Follower 12V)** trực tiếp trên web, kiểm tra an toàn điện áp riêng cho từng vai trò (`12V ± 10%` cho Follower, `4.4–5.8V` cho Leader — cảnh báo ngay nếu cắm nhầm 12V vào Leader!), và nút đỏ **E-STOP (`Esc` / `Space`)**.
   - Hỗ trợ 3 backend độc lập: **`Mô phỏng`** / **`LeRobot`** / **`Serial trực tiếp` (`hardware/feetech.py`, không phụ thuộc LeRobot)**.

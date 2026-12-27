@@ -12,11 +12,13 @@ Trình duyệt tự mở `http://127.0.0.1:8787/` (đổi cổng: thêm `-Port 8
 |---|---|---|
 | Menu chính | `/` | |
 | Điều khiển thiết bị | `/device` | `/index.html` |
+| Xem lại dữ liệu | `/data` | |
 | Mô phỏng VLA | `/vla` | |
 | Trò chơi (danh sách) | `/games` | |
 | Câu cá Biển sâu | `/games/fishing/` | `/fishing` |
 | Xưởng phân loại 3D (Sort Duo) | `/games/sort-duo/` | `/sort-duo` |
 | Cắm trụ, Vòng dây, Rót đúng vạch, Xếp tháp, Khúc côn cầu | `/games/peg/`, `/games/wire/`, `/games/pour/`, `/games/stack/`, `/games/hockey/` | |
+| Bắt vệ tinh, Bóng bàn, Cờ bốn quân, Xếp kiện hàng | `/games/orbit/`, `/games/pingpong/`, `/games/caro/`, `/games/parcel/` | |
 
 Bảng điều khiển trước đây nằm ở `/`, nay ở `/device`.
 
@@ -77,6 +79,7 @@ Muốn dùng máy suy luận riêng thay cho Claude: xem [components/vla/docs/po
 | Trang chủ, thứ tự ghép khu vực | `src/so101_studio/` |
 | Trang thiết bị, `/api/*` điều khiển tay | `components/device/src/so101_device/web/` |
 | Trò chơi | `components/games/` |
+| Trang xem lại dữ liệu | `components/data/src/so101_data/web/` |
 | Mô phỏng VLA, giới hạn hành động | `components/vla/`, bắt đầu từ `docs/env.md` |
 | Thanh điều hướng, lớp HTTP chung | Bản gốc ở `src/so101_studio/`, rồi chép sang các phần |
 
