@@ -58,7 +58,7 @@ class Site(unittest.TestCase):
         base = f"http://127.0.0.1:{server.server_port}"
         with urllib.request.urlopen(base + "/api/areas") as reply:
             self.assertEqual(json.load(reply)["areas"], ["home", "games", "vla", "device"])
-        for path in ("/", "/device", "/vla", "/games", "/games/fishing/", "/games/sort-duo/", "/fishing", "/sort-duo", "/index.html", "/studio/static/nav.css"):
+        for path in ("/", "/device", "/vla", "/games", "/games/fishing/", "/games/sort-duo/", "/games/peg/", "/games/hockey/", "/games/kit/app.mjs", "/fishing", "/sort-duo", "/index.html", "/studio/static/nav.css"):
             with urllib.request.urlopen(base + path) as reply:
                 self.assertEqual(reply.status, 200, path)
 

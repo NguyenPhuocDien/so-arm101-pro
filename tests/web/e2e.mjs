@@ -15,6 +15,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".
 const require = createRequire(path.join(path.resolve(process.env.PLAYWRIGHT_DIR ?? ROOT), "x.js"));
 const { chromium } = require("playwright-core");
 const PYTHON = path.join(ROOT, ".venv", "Scripts", "python.exe");
+const GAMES = ["fishing", "sort-duo", "peg", "wire", "pour", "stack", "hockey"].map(id => `/games/${id}/`);
 const GROUPS = ["device", "games", "vla", "model", "streams"];
 const only = process.argv[2];
 if (!only) { // mỗi nhóm có server, trình duyệt và file ghi riêng
@@ -91,7 +92,7 @@ await test("trang chủ: 3 khu vực, không gọi API, không mở COM", async 
 });
 
 await test("mở trực tiếp và tải lại từng đường dẫn", async () => {
-  const marks = { "/": ".cards", "/device": "#jointRack", "/vla": "#scene", "/games": "#gameList", "/games/fishing/": "#seaCanvas", "/games/sort-duo/": "#world" };
+  const marks = { "/": ".cards", "/device": "#jointRack", "/vla": "#scene", "/games": "#gameList", "/games/fishing/": "#seaCanvas", "/games/sort-duo/": "#world", ...Object.fromEntries(GAMES.slice(2).map(url => [url, "#world"])) };
   for (const [url, selector] of Object.entries(marks)) {
     await go(url);
     await page.waitForSelector(selector, { state: "attached" });
@@ -211,10 +212,10 @@ await test("Tab tới thanh điều hướng rồi Enter thì chuyển trang", a
   }
 });
 
-await test("danh sách game đủ 2 game như trước", async () => {
+await test("danh sách đủ 7 game", async () => {
   await go("/games");
   const games = await page.$$eval("#gameList a", a => a.map(x => x.getAttribute("href")));
-  ok(games.join() === "/games/fishing/,/games/sort-duo/", games.join());
+  ok(games.join() === GAMES.join(), games.join());
   await shot("games");
 });
 
@@ -230,7 +231,7 @@ await context.addInitScript(() => {
 await test("mở menu, game, mô phỏng, thiết bị: không mở COM", async () => {
   const before = serialAttempts().length;
   requests.length = 0;
-  for (const url of ["/", "/games", "/games/fishing/", "/games/sort-duo/", "/vla", "/device"]) {
+  for (const url of ["/", "/games", ...GAMES, "/vla", "/device"]) {
     await go(url);
     await sleep(2500);
   }

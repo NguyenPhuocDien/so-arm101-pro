@@ -39,7 +39,7 @@ Sơ đồ phụ thuộc, cách cập nhật một game và cách quay lại: [ki
 |---|---|
 | Bản ghép | Hợp đồng 5/5, trình duyệt 30/30: URL cũ, mở thẳng và tải lại từng trang, không tự mở COM, VLA không gửi lệnh tới tay khi thiết bị ở chế độ thật |
 | Device | 12 test Python, 33 test màn hình |
-| Games | 3 test Python, 9 lượt chơi, 21 test màn hình |
+| Games | 3 test Python, 6 test luật, 9 lượt chơi hai game đầu, 10 test năm game mới (có bot chơi bằng phím và bằng luồng góc giả), 21 test màn hình |
 | VLA | 6 test Python, 12 test Demo, 7 test bộ điều khiển giả |
 | Data | 6/6 bài, có một lượt đi hết đường: thu, build, kiểm tra, đọc một batch ACT |
 | Clone sạch | Cả bốn phần và bản ghép, trên cùng máy này |

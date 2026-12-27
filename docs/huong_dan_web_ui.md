@@ -16,6 +16,7 @@ Trình duyệt tự mở `http://127.0.0.1:8787/` (đổi cổng: thêm `-Port 8
 | Trò chơi (danh sách) | `/games` | |
 | Câu cá Biển sâu | `/games/fishing/` | `/fishing` |
 | Xưởng phân loại 3D (Sort Duo) | `/games/sort-duo/` | `/sort-duo` |
+| Cắm trụ, Vòng dây, Rót đúng vạch, Xếp tháp, Khúc côn cầu | `/games/peg/`, `/games/wire/`, `/games/pour/`, `/games/stack/`, `/games/hockey/` | |
 
 Bảng điều khiển trước đây nằm ở `/`, nay ở `/device`.
 

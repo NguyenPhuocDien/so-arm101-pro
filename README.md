@@ -13,7 +13,7 @@ Repo này ghép các phần thành một sản phẩm. Mã của từng phần n
 | Thư mục | Repo | Nội dung |
 |---|---|---|
 | `components/device` | `so101-device` | Driver, teleop, dừng khẩn, trang `/device`, MCP tay |
-| `components/games` | `so101-games` | Câu cá, Sort Duo |
+| `components/games` | `so101-games` | Bảy game: Câu cá, Sort Duo, Cắm trụ, Vòng dây, Rót đúng vạch, Xếp tháp, Khúc côn cầu |
 | `components/vla` | `so101-vla` | Mô phỏng VLA |
 | `components/data` | `so101-data` | Trạm thu, build dataset, train ACT |
 | `src/so101_studio` | repo này | Trang chủ và phần ghép |
