@@ -15,7 +15,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".
 const require = createRequire(path.join(path.resolve(process.env.PLAYWRIGHT_DIR ?? ROOT), "x.js"));
 const { chromium } = require("playwright-core");
 const PYTHON = path.join(ROOT, ".venv", "Scripts", "python.exe");
-const GAMES = ["fishing", "sort-duo", "peg", "wire", "pour", "stack", "hockey"].map(id => `/games/${id}/`);
+const GAMES = ["fishing", "sort-duo", "orbit", "pingpong", "caro", "parcel", "peg", "wire", "pour", "stack", "hockey"].map(id => `/games/${id}/`);
 const GROUPS = ["device", "games", "vla", "model", "streams"];
 const only = process.argv[2];
 if (!only) { // mỗi nhóm có server, trình duyệt và file ghi riêng
@@ -212,7 +212,7 @@ await test("Tab tới thanh điều hướng rồi Enter thì chuyển trang", a
   }
 });
 
-await test("danh sách đủ 7 game", async () => {
+await test("danh sách đủ 11 game", async () => {
   await go("/games");
   const games = await page.$$eval("#gameList a", a => a.map(x => x.getAttribute("href")));
   ok(games.join() === GAMES.join(), games.join());
