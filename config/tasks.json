@@ -2,7 +2,7 @@
   "pick_cube": {
     "name": "Gắp khối đỏ bỏ vào hộp trắng",
     "instruction": "Pick up the red cube and place it in the white box",
-    "positions": 5,
+    "positions": 10,
     "episodes_per_position": 10,
     "max_seconds": 30
   }

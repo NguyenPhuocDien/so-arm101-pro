@@ -84,6 +84,8 @@ Train trên GPU thuê của Hugging Face: thêm `--job.target=a10g-small` vào l
 
 ## Thử trên tay thật
 
+Làm trên trang **Chấm mô hình** của trạm thu (`THU_DATA.bat`, rồi bấm liên kết ở đầu trang).
+
 1. Đánh dấu 10 vị trí vật trên bàn. Mỗi mô hình chạy qua đủ 10 vị trí, hai vòng.
 2. Ghi bốn mốc cho mỗi lần: có khởi động, có tới vật, có nhấc được, có thả đúng chỗ. Bốn mốc này cho biết phải sửa gì; chỉ ghi "đạt / hỏng" thì không.
 3. Đừng so hai mô hình bằng 10 lần mỗi bên. Trong [1], thử lại **cùng một** mô hình ở cùng vị trí mà 40/120 kết quả đã đổi. Với 10 lần mỗi bên, phải chênh khoảng 6 lần mới đáng tin.
@@ -106,7 +108,7 @@ Nếu tay phản ứng chậm khi vật bị dịch, thử `--policy.n_action_st
 ## Chưa kiểm chứng ở xưởng
 
 - Chưa có dataset nào thu bằng tay thật được train tới cuối với quy trình mới. Mọi tỉ lệ thành công ở trên là của nhóm khác.
-- Chưa chạy `lerobot-rollout` với tay của mình. Lệnh này mở cổng COM trực tiếp, nên phải tắt Web UI và trạm thu trước, và cần người đứng cạnh nút dừng.
+- Chưa cho mô hình nào chạy trên tay thật. Trạm thu có trang **Chấm mô hình** để làm việc này, mới thử với tay mô phỏng: [hướng dẫn](../../components/data/docs/huong_dan_thu_nghiem.md). Đừng dùng thẳng `lerobot-rollout`: nó mở cổng COM riêng, nên nút dừng khẩn của trạm không với tới.
 - Chế độ `dagger` cho Leader tự di chuyển theo Follower. Chưa thử với Leader 5 V của bộ này.
 
 ## Nguồn

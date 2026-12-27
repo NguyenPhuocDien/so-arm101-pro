@@ -28,6 +28,8 @@ Sơ đồ phụ thuộc, cách cập nhật một game và cách quay lại: [ki
 - **Reset trong mô phỏng** không còn chuyển sang tay thật và không mở COM.
 - **Cổng COM đang bận** được báo bằng câu rõ ràng ở Web UI, trò chơi, teleop, MCP và trạm thu.
 - **Trạm thu** có khung kiểm tra trước khi thu, và báo ngay sau mỗi lượt lượt đó có vào dataset không, vì sao. Lượt mà video bị mất khung hình bị loại. Có thêm lệnh đọc thử một batch ACT.
+- **Chấm mô hình** là trang mới của trạm thu: cho mô hình ACT chạy tay, tự dừng khi có lỗi, chấm 20 lần thử theo bốn mốc và so hai mô hình. **Chưa chạy trên tay thật.** Hướng dẫn: [huong_dan_thu_nghiem.md](../components/data/docs/huong_dan_thu_nghiem.md).
+- **Thu ở 10 vị trí** đặt vật thay vì 5, mỗi vị trí 10 lượt.
 - **VLA** có cảnh theo seed, chạy lại đúng cảnh cũ, và nhận máy suy luận riêng.
 - Lệnh Python đổi tên: `so101.web.server` thành `so101_studio`, `so101.collection.*` thành `so101_data.*`, phần còn lại thành `so101_device.*`. Đường dẫn web, file `.bat`, `.ps1` và cấu hình MCP trỏ tới `mcp_server/so101_pro_mcp.py` giữ nguyên. Cấu hình MCP dùng `-m so101.mcp_servers.arm` hoặc `.collector` phải đổi thành `-m so101_device.mcp_arm` hoặc `-m so101_data.mcp_collector`.
 
@@ -41,7 +43,7 @@ Sơ đồ phụ thuộc, cách cập nhật một game và cách quay lại: [ki
 | Device | 12 test Python, 33 test màn hình |
 | Games | 3 test Python, 10 test luật, 9 lượt chơi hai game đầu, 19 test chín game dùng khung chung (có bot chơi bằng phím và bằng luồng góc giả), 21 test màn hình |
 | VLA | 6 test Python, 12 test Demo, 7 test bộ điều khiển giả |
-| Data | 7/7 bài, gồm trang xem lại 3D, có một lượt đi hết đường: thu, build, kiểm tra, đọc một batch ACT |
+| Data | 11/11 bài, gồm trang xem lại 3D, mô hình ACT nhỏ điều khiển tay mô phỏng với từng điều kiện dừng, trang chấm nối với trạm mô phỏng, có một lượt đi hết đường: thu, build, kiểm tra, đọc một batch ACT |
 | Clone sạch | Cả bốn phần và bản ghép, trên cùng máy này |
 | Lối vào Windows | `6_launch_ui.ps1`, `THU_DATA.bat --sim`, `setup_web_env.ps1`, `setup_ai_env.ps1`, MCP cũ với `--mock` |
 
@@ -73,6 +75,7 @@ Máy: i5-10500H, RTX 3060 Laptop, Windows 11, Edge 159. Tất cả là mô phỏ
 | Cần | Việc |
 |---|---|
 | Tay thật | Dừng khẩn, teleop, bàn giao cổng COM giữa Web UI và trạm thu; xác minh COM11/COM13; calib lại cả hai tay (file calib LeRobot cũ hỏng) |
+| Tay thật và model ACT đã train | Trang chấm: chạy khô, rồi tốc độ 45. Kiểm tra ngưỡng báo kẹt (10°) có dừng nhầm hay chậm không, và tay có giật khi chuyển sang giữ tư thế không |
 | Camera thật | Hai camera USB rời, rồi chạy `SETUP_THIET_BI.bat`; đo lệch giờ ảnh và khớp, frame rớt |
 | Model thật | VLA mới chạy với API giả và máy suy luận giả. Mỗi bước gọi Claude có tính phí |
 | Máy Windows trắng | Cài từ đầu trên máy chưa có uv, Python, driver NVIDIA |
