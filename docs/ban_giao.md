@@ -28,6 +28,7 @@ Sơ đồ phụ thuộc, cách cập nhật một game và cách quay lại: [ki
 - **Reset trong mô phỏng** không còn chuyển sang tay thật và không mở COM.
 - **Cổng COM đang bận** được báo bằng câu rõ ràng ở Web UI, trò chơi, teleop, MCP và trạm thu.
 - **Trạm thu** có khung kiểm tra trước khi thu, và báo ngay sau mỗi lượt lượt đó có vào dataset không, vì sao. Lượt mà video bị mất khung hình bị loại. Có thêm lệnh đọc thử một batch ACT.
+- **Huấn luyện** là trang mới của trạm thu: gộp dữ liệu, kiểm tra, train ACT, xem sai số, dừng và chạy tiếp mà không cần gõ lệnh. Mới train thử 120 bước trên data mô phỏng. Hướng dẫn: [huong_dan_thu_data.md](../components/data/docs/huong_dan_thu_data.md).
 - **Chấm mô hình** là trang mới của trạm thu: cho mô hình ACT chạy tay, tự dừng khi có lỗi, chấm 20 lần thử theo bốn mốc và so hai mô hình. **Chưa chạy trên tay thật.** Hướng dẫn: [huong_dan_thu_nghiem.md](../components/data/docs/huong_dan_thu_nghiem.md).
 - **Thu ở 10 vị trí** đặt vật thay vì 5, mỗi vị trí 10 lượt.
 - **VLA** có cảnh theo seed, chạy lại đúng cảnh cũ, và nhận máy suy luận riêng.
@@ -43,7 +44,7 @@ Sơ đồ phụ thuộc, cách cập nhật một game và cách quay lại: [ki
 | Device | 12 test Python, 33 test màn hình |
 | Games | 3 test Python, 10 test luật, 9 lượt chơi hai game đầu, 19 test chín game dùng khung chung (có bot chơi bằng phím và bằng luồng góc giả), 21 test màn hình |
 | VLA | 6 test Python, 12 test Demo, 7 test bộ điều khiển giả |
-| Data | 11/11 bài, gồm trang xem lại 3D, mô hình ACT nhỏ điều khiển tay mô phỏng với từng điều kiện dừng, trang chấm nối với trạm mô phỏng, có một lượt đi hết đường: thu, build, kiểm tra, đọc một batch ACT |
+| Data | 12/12 bài, gồm trang huấn luyện (LeRobot giả, vì GitHub không có GPU), trang xem lại 3D, mô hình ACT nhỏ điều khiển tay mô phỏng với từng điều kiện dừng, trang chấm nối với trạm mô phỏng, có một lượt đi hết đường: thu, build, kiểm tra, đọc một batch ACT |
 | Clone sạch | Cả bốn phần và bản ghép, trên cùng máy này |
 | Lối vào Windows | `6_launch_ui.ps1`, `THU_DATA.bat --sim`, `setup_web_env.ps1`, `setup_ai_env.ps1`, MCP cũ với `--mock` |
 

@@ -66,6 +66,8 @@ Trạm thu đã tự chặn hoặc đánh dấu các lượt lỡ nhịp, quá n
 
 ## Lệnh train
 
+Từ trang **Huấn luyện** của trạm thu (`/train`) thì không cần gõ các lệnh này.
+
 Train trên laptop, đúng công thức ACT mà bài [1] dùng (100.000 bước, batch 8, cấu hình mặc định):
 
 ```powershell
